@@ -1,1 +1,12 @@
 .internal
+build/
+*.o
+*.ll
+*.bc
+*.db
+*.ppm
+*.png
+*.wav
+*.pcm
+__pycache__/
+*.pyc

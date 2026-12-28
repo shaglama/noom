@@ -1,0 +1,287 @@
+// fixed_math.npk — Q16.16 Two's-Complement Math, Pure-Integer Bam12 Trig, Deterministic PRNG & FNV-1a64
+// Part of noom v1.1 ("The Quiet Ward") — Apache-2.0
+// Zero floating-point tokens; bit-for-bit identical to c/src/fixed_math.c across npkc, npkcee, clang, and gcc.
+
+mod:fixed_math;
+
+pub func:FX_ONE = int32() never fails           { pass 65536i32; };
+pub func:FX_HALF = int32() never fails          { pass 32768i32; };
+pub func:ANG_COUNT = int32() never fails        { pass 4096i32; };
+pub func:ANG_MASK = int32() never fails         { pass 4095i32; };
+pub func:ANG_90 = int32() never fails           { pass 1024i32; };
+pub func:ANG_180 = int32() never fails          { pass 2048i32; };
+pub func:ANG_270 = int32() never fails          { pass 3072i32; };
+
+pub func:SCR_W = int32() never fails            { pass 320i32; };
+pub func:SCR_H = int32() never fails            { pass 200i32; };
+pub func:VIEW_H = int32() never fails           { pass 160i32; };
+pub func:HUD_Y = int32() never fails            { pass 160i32; };
+pub func:HUD_H = int32() never fails            { pass 40i32; };
+
+pub func:AUDIO_HZ = int32() never fails         { pass 22050i32; };
+pub func:TIC_HZ = int32() never fails           { pass 35i32; };
+pub func:SAMPLES_PER_TIC = int32() never fails  { pass 630i32; };
+
+pub struct:TrigTable = {
+    List<int32>:sin_tab;
+};
+
+// Portable two's-complement arithmetic right shift on int64 (matches C asr64 bit-for-bit).
+pub func:asr64 = int64(int64:v, int32:sh) never fails {
+    uint64:s = ((sh & 63i32) =>! uint32) => uint64;
+    if (v >= 0i64) {
+        uint64:uv = v =>! uint64;
+        pass ((uv >> s) =>! int64);
+    }
+    uint64:inv = ~(v =>! uint64);
+    uint64:shifted = ~(inv >> s);
+    pass (shifted =>! int64);
+};
+
+pub func:clamp_i64_to_i32 = int32(int64:v) never fails {
+    if (v > 2147483647i64)  { pass 2147483647i32; }
+    if (v < -2147483647i64) { pass -2147483647i32; }
+    pass (v =>! int32);
+};
+
+pub func:clamp_i32 = int32(int32:v, int32:lo, int32:hi) never fails {
+    if (v < lo) { pass lo; }
+    if (v > hi) { pass hi; }
+    pass v;
+};
+
+pub func:min_i32 = int32(int32:a, int32:b) never fails {
+    if (a < b) { pass a; }
+    pass b;
+};
+
+pub func:max_i32 = int32(int32:a, int32:b) never fails {
+    if (a > b) { pass a; }
+    pass b;
+};
+
+pub func:abs_i32 = int32(int32:v) never fails {
+    int64:w = v => int64;
+    if (w < 0i64) { w = 0i64 - w; }
+    pass (raw clamp_i64_to_i32(w));
+};
+
+pub func:fx_mul = int32(int32:a, int32:b) never fails {
+    int64:prod = (a => int64) * (b => int64);
+    pass (raw clamp_i64_to_i32(raw asr64(prod, 16i32)));
+};
+
+pub func:fx_div = int32(int32:num, int32:den) never fails {
+    if (den == 0i32) {
+        if (num >= 0i32) { pass 2147483647i32; }
+        pass -2147483647i32;
+    }
+    int64:n64 = (num => int64) * 65536i64;
+    int64:q = n64 / (den => int64);
+    pass (raw clamp_i64_to_i32(q));
+};
+
+pub func:div_i64_safe = int64(int64:num, int64:den) never fails {
+    if (den == 0i64) { pass 0i64; }
+    if ((num == (-9223372036854775807i64 - 1i64)) && (den == -1i64)) {
+        pass 9223372036854775807i64;
+    }
+    pass (num / den);
+};
+
+// Exact integer floor(sqrt(n)) for n >= 0 using 32-step binary digit-by-digit algorithm.
+pub func:isqrt_i64 = int32(int64:n) never fails {
+    if (n <= 0i64) { pass 0i32; }
+    uint64:rem = n =>! uint64;
+    uint64:root = 0u64;
+    uint64:bit = 1u64 << 62u64;
+    int32:guard0 = 32i32;
+    while ((bit > rem) && (guard0 > 0i32)) decreases guard0 {
+        bit = bit >> 2u64;
+        guard0 = guard0 - 1i32;
+    }
+    int32:guard1 = 33i32;
+    while ((bit != 0u64) && (guard1 > 0i32)) decreases guard1 {
+        uint64:cand = root +% bit;
+        if (rem >= cand) {
+            rem = rem -% cand;
+            root = (root >> 1u64) +% bit;
+        } else {
+            root = root >> 1u64;
+        }
+        bit = bit >> 2u64;
+        guard1 = guard1 - 1i32;
+    }
+    if (root > 2147483647u64) { pass 2147483647i32; }
+    pass (root =>! int32);
+};
+
+pub func:fx_hypot = int32(int32:dx, int32:dy) never fails {
+    int64:x = dx => int64;
+    int64:y = dy => int64;
+    // Scale down by 2^4 first if large to prevent x*x + y*y overflow, then scale root back up.
+    int64:ax = x;
+    if (ax < 0i64) { ax = 0i64 - ax; }
+    int64:ay = y;
+    if (ay < 0i64) { ay = 0i64 - ay; }
+    if ((ax > 536870912i64) || (ay > 536870912i64)) {
+        int64:xs = raw asr64(x, 8i32);
+        int64:ys = raw asr64(y, 8i32);
+        int32:rs = raw isqrt_i64((xs * xs) + (ys * ys));
+        pass (raw clamp_i64_to_i32((rs => int64) * 256i64));
+    }
+    pass (raw isqrt_i64((x * x) + (y * y)));
+};
+
+// Builds the 4,096-entry Q16.16 sine table via 7th-order pure-integer Taylor polynomial on [0, pi/2].
+pub func:init_trig_table = TrigTable() never fails {
+    List<int32>:q1 = raw list_init::<int32>(1025i64);
+    int32:i = 0i32;
+    while (i <= 1024i32) decreases (1025i32 - i) {
+        int32:val = 0i32;
+        if (i == 0i32) {
+            val = 0i32;
+        } else {
+            if (i == 1024i32) {
+                val = 65536i32;
+            } else {
+                // PI_HALF_FX = round((pi/2) * 65536) = 102944
+                int64:x = ((i => int64) * 102944i64) / 1024i64;
+                int64:x2 = raw asr64(x * x, 16i32);
+                int64:x3 = raw asr64(x2 * x, 16i32);
+                int64:x5 = raw asr64(x3 * x2, 16i32);
+                int64:x7 = raw asr64(x5 * x2, 16i32);
+                int64:s = x - (x3 / 6i64) + (x5 / 120i64) - (x7 / 5040i64);
+                if (s < 0i64)     { s = 0i64; }
+                if (s > 65536i64) { s = 65536i64; }
+                val = s =>! int32;
+            }
+        }
+        drop list_push(@q1, val);
+        i = i + 1i32;
+    }
+
+    List<int32>:tab = raw list_init::<int32>(4096i64);
+    int32:a = 0i32;
+    while (a < 4096i32) decreases (4096i32 - a) {
+        int32:sv = 0i32;
+        if (a <= 1024i32) {
+            sv = q1[a => int64];
+        } else {
+            if (a < 2048i32) {
+                sv = q1[(2048i32 - a) => int64];
+            } else {
+                if (a <= 3072i32) {
+                    sv = 0i32 - q1[(a - 2048i32) => int64];
+                } else {
+                    sv = 0i32 - q1[(4096i32 - a) => int64];
+                }
+            }
+        }
+        drop list_push(@tab, sv);
+        a = a + 1i32;
+    }
+    pass TrigTable{ sin_tab: move(tab) };
+};
+
+pub func:trig_sin = int32(TrigTable->:t, int32:ang) never fails {
+    int64:idx = (ang & 4095i32) => int64;
+    pass (<-t).sin_tab[idx];
+};
+
+pub func:trig_cos = int32(TrigTable->:t, int32:ang) never fails {
+    int64:idx = ((ang + 1024i32) & 4095i32) => int64;
+    pass (<-t).sin_tab[idx];
+};
+
+// Pure-integer Bam12 atan2(dy, dx) in 0..4095 via octant reduction + rational approximation.
+pub func:bam12_atan2 = int32(int32:dy, int32:dx) never fails {
+    if ((dx == 0i32) && (dy == 0i32)) { pass 0i32; }
+    int64:ax = dx => int64;
+    if (ax < 0i64) { ax = 0i64 - ax; }
+    int64:ay = dy => int64;
+    if (ay < 0i64) { ay = 0i64 - ay; }
+
+    int64:mn = ax;
+    int64:mx = ay;
+    if (ay < ax) {
+        mn = ay;
+        mx = ax;
+    }
+    // r in [0, 65536]
+    int64:r = (mn * 65536i64) / mx;
+    // atan(r) on [0, 1] mapped to [0, 512] Bam12 units: 512 * r * (4 - (r-1)*0.273) -> integer form:
+    // oct_ang = (r * (512*65536 + 140*(65536 - r))) >> 32  (exact 0 at r=0, exact 512 at r=65536, max err < 2 Bam12)
+    int64:num = r * (33554432i64 + (140i64 * (65536i64 - r)));
+    int32:oct = (raw clamp_i64_to_i32(raw asr64(num, 32i32)));
+    if (oct < 0i32)   { oct = 0i32; }
+    if (oct > 512i32) { oct = 512i32; }
+
+    int32:q_ang = oct;
+    if (ay > ax) {
+        q_ang = 1024i32 - oct;
+    }
+    int32:ang = q_ang;
+    if (dx < 0i32) {
+        if (dy >= 0i32) {
+            ang = 2048i32 - q_ang;
+        } else {
+            ang = 2048i32 + q_ang;
+        }
+    } else {
+        if (dy < 0i32) {
+            ang = (4096i32 - q_ang) & 4095i32;
+        }
+    }
+    pass (ang & 4095i32);
+};
+
+// Deterministic xorshift32 PRNG (identical bit pattern in Nitpick and C17).
+pub func:prng_next = uint32(uint32->:state) never fails {
+    uint32:x = <-state;
+    if (x == 0u32) { x = 1313820493u32; } // 0x4E4F4F4D ("NOOM")
+    x = x ^ (x << 13u32);
+    x = x ^ (x >> 17u32);
+    x = x ^ (x << 5u32);
+    (<-state) = x;
+    pass x;
+};
+
+// 64-bit FNV-1a digest helpers for per-tic lockstep state/framebuffer/audio verification.
+pub func:fnv1a64_init = uint64() never fails {
+    pass ((3421674724u64 << 32u64) | 2216829733u64); // 0xCBF29CE484222325
+};
+
+pub func:fnv1a64_u8 = uint64(uint64:h, uint8:b) never fails {
+    uint64:x = h ^ (b => uint64);
+    pass (x *% 1099511628211u64); // 0x100000001B3
+};
+
+pub func:fnv1a64_i16 = uint64(uint64:h, int16:v) never fails {
+    uint32:u = (v =>! uint16) => uint32;
+    uint64:h1 = raw fnv1a64_u8(h, (u & 255u32) =>! uint8);
+    pass (raw fnv1a64_u8(h1, ((u >> 8u32) & 255u32) =>! uint8));
+};
+
+pub func:fnv1a64_i32 = uint64(uint64:h, int32:v) never fails {
+    uint32:u = v =>! uint32;
+    uint64:h0 = raw fnv1a64_u8(h, (u & 255u32) =>! uint8);
+    uint64:h1 = raw fnv1a64_u8(h0, ((u >> 8u32) & 255u32) =>! uint8);
+    uint64:h2 = raw fnv1a64_u8(h1, ((u >> 16u32) & 255u32) =>! uint8);
+    pass (raw fnv1a64_u8(h2, ((u >> 24u32) & 255u32) =>! uint8));
+};
+
+pub func:u64_to_hex16 = string(uint64:v) never fails {
+    fixed string[16]:HEX = [
+        "0", "1", "2", "3", "4", "5", "6", "7",
+        "8", "9", "a", "b", "c", "d", "e", "f"
+    ];
+    string:out = "";
+    int32:sh = 60i32;
+    while (sh >= 0i32) decreases (sh + 4i32) {
+        uint64:nib = (v >> ((sh =>! uint32) => uint64)) & 15u64;
+        out = string_concat(out, HEX[nib =>! int64]);
+        sh = sh - 4i32;
+    }
+    pass out;
+};

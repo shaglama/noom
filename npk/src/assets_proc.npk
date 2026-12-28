@@ -1,0 +1,657 @@
+// assets_proc.npk — Procedural Victorian & Delusion Palette, Colormaps, 64x64 Textures, 16x 32x32 Animated Dual Sprites & 8x8 Font
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// Zero external data files, zero floats; bit-for-bit identical to c/src/assets_proc.c.
+
+mod:assets_proc;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+
+pub func:pack_rgb = uint32(int32:r, int32:g, int32:b) never fails {
+    uint32:cr = (raw clamp_i32(r, 0i32, 255i32)) =>! uint32;
+    uint32:cg = (raw clamp_i32(g, 0i32, 255i32)) =>! uint32;
+    uint32:cb = (raw clamp_i32(b, 0i32, 255i32)) =>! uint32;
+    pass ((cr << 16u32) | (cg << 8u32) | cb);
+};
+
+func:lerp_c = int32(int32:a, int32:b, int32:t, int32:tmax) never fails {
+    if (tmax <= 0i32) { pass a; }
+    pass (a + (((b - a) * t) / tmax));
+};
+
+func:build_palette = List<uint32>() never fails {
+    List<uint32>:pal = raw list_init::<uint32>(256i64);
+    drop list_push(@pal, 0u32);
+    int32:i = 1i32;
+    while (i < 32i32) decreases (32i32 - i) {
+        int32:r = raw lerp_c(9i32, 132i32, i, 31i32);
+        int32:g = raw lerp_c(11i32, 140i32, i, 31i32);
+        int32:b = raw lerp_c(16i32, 154i32, i, 31i32);
+        drop list_push(@pal, raw pack_rgb(r, g, b));
+        i = i + 1i32;
+    }
+    int32:k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(24i32, 178i32, k, 31i32), raw lerp_c(13i32, 112i32, k, 31i32), raw lerp_c(8i32, 62i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(30i32, 204i32, k, 31i32), raw lerp_c(8i32, 54i32, k, 31i32), raw lerp_c(14i32, 68i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(34i32, 255i32, k, 31i32), raw lerp_c(24i32, 224i32, k, 31i32), raw lerp_c(6i32, 118i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(36i32, 246i32, k, 31i32), raw lerp_c(36i32, 241i32, k, 31i32), raw lerp_c(38i32, 228i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(10i32, 176i32, k, 31i32), raw lerp_c(20i32, 218i32, k, 31i32), raw lerp_c(38i32, 255i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(8i32, 108i32, k, 31i32), raw lerp_c(32i32, 252i32, k, 31i32), raw lerp_c(18i32, 146i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    k = 0i32;
+    while (k < 32i32) decreases (32i32 - k) {
+        drop list_push(@pal, raw pack_rgb(raw lerp_c(24i32, 232i32, k, 31i32), raw lerp_c(8i32, 114i32, k, 31i32), raw lerp_c(38i32, 255i32, k, 31i32)));
+        k = k + 1i32;
+    }
+    pass pal;
+};
+
+func:nearest_pal = uint8(List<uint32>->:pal, int32:r, int32:g, int32:b) never fails {
+    int32:cr = raw clamp_i32(r, 0i32, 255i32);
+    int32:cg = raw clamp_i32(g, 0i32, 255i32);
+    int32:cb = raw clamp_i32(b, 0i32, 255i32);
+    int32:best_idx = 1i32;
+    int32:best_d = 2000000000i32;
+    int32:i = 1i32;
+    while (i < 256i32) decreases (256i32 - i) {
+        uint32:c = (<-pal)[i => int64];
+        int32:pr = ((c >> 16u32) & 255u32) =>! int32;
+        int32:pg = ((c >> 8u32) & 255u32) =>! int32;
+        int32:pb = (c & 255u32) =>! int32;
+        int32:dr = cr - pr;
+        int32:dg = cg - pg;
+        int32:db = cb - pb;
+        int32:d = (dr * dr) + (dg * dg) + (db * db);
+        if (d < best_d) {
+            best_d = d;
+            best_idx = i;
+        }
+        i = i + 1i32;
+    }
+    pass (best_idx =>! uint8);
+};
+
+func:build_colormaps = List<uint8>(List<uint32>->:pal) never fails {
+    List<uint8>:cm = raw list_init::<uint8>(32768i64);
+    int32:mode = 0i32;
+    while (mode < 4i32) decreases (4i32 - mode) {
+        int32:sh = 0i32;
+        while (sh < 32i32) decreases (32i32 - sh) {
+            int32:bright = 256i32 - (sh * 7i32);
+            drop list_push(@cm, 0u8);
+            int32:ci = 1i32;
+            while (ci < 256i32) decreases (256i32 - ci) {
+                uint32:rgb = (<-pal)[ci => int64];
+                int32:r = ((rgb >> 16u32) & 255u32) =>! int32;
+                int32:g = ((rgb >> 8u32) & 255u32) =>! int32;
+                int32:b = (rgb & 255u32) =>! int32;
+                int32:tr = r;
+                int32:tg = g;
+                int32:tb = b;
+
+                if (mode == 0i32) {
+                    tr = ((r * (bright + 18i32)) / 256i32) + ((31i32 - sh) / 5i32);
+                    tg = (g * bright) / 256i32;
+                    tb = ((b * (bright - 22i32)) / 256i32) + (sh / 4i32);
+                } else {
+                    if (mode == 1i32) {
+                        int32:luma = ((r * 77i32) + (g * 150i32) + (b * 29i32)) / 256i32;
+                        if (((ci / 32i32) == 2i32) || ((ci / 32i32) == 7i32)) {
+                            tr = ((luma * bright) / 260i32) + 28i32;
+                            tg = (g * bright) / 420i32;
+                            tb = ((luma * (bright + 40i32)) / 230i32) + 34i32;
+                        } else {
+                            tr = ((r * bright) / 360i32) + (sh / 2i32);
+                            tg = ((luma * (bright + 28i32)) / 235i32);
+                            tb = ((b * bright) / 270i32) + (sh * 2i32 / 3i32);
+                        }
+                    } else {
+                        if (mode == 2i32) {
+                            int32:luma2 = ((r * 77i32) + (g * 150i32) + (b * 29i32)) / 256i32;
+                            int32:lb = 256i32 - (sh * 5i32);
+                            tr = (((r + luma2) / 2i32) * lb) / 275i32;
+                            tg = ((((g + luma2) / 2i32) * lb) / 250i32) + 10i32;
+                            tb = ((((b + luma2) / 2i32) * (lb + 32i32)) / 235i32) + 22i32;
+                        } else {
+                            int32:mb = 256i32 - (sh * 4i32);
+                            tr = ((r * mb) / 256i32) + 24i32;
+                            tg = ((g * mb) / 256i32) + 22i32;
+                            tb = ((b * mb) / 256i32) + 18i32;
+                        }
+                    }
+                }
+                drop list_push(@cm, raw nearest_pal(pal, tr, tg, tb));
+                ci = ci + 1i32;
+            }
+            sh = sh + 1i32;
+        }
+        mode = mode + 1i32;
+    }
+    pass cm;
+};
+
+func:tex_noise = int32(int32:x, int32:y, int32:seed) never fails {
+    uint32:h = ((x =>! uint32) *% 374761393u32) +% ((y =>! uint32) *% 668265263u32) +% ((seed =>! uint32) *% 2246822519u32);
+    h = (h ^ (h >> 13u32)) *% 1274126177u32;
+    h = h ^ (h >> 16u32);
+    pass ((h & 255u32) =>! int32);
+};
+
+func:build_textures = List<uint8>() never fails {
+    List<uint8>:tx = raw list_init::<uint8>(65536i64);
+    int32:tx_id = 0i32;
+    while (tx_id < 16i32) decreases (16i32 - tx_id) {
+        int32:y = 0i32;
+        while (y < 64i32) decreases (64i32 - y) {
+            int32:x = 0i32;
+            while (x < 64i32) decreases (64i32 - x) {
+                int32:n = (raw tex_noise(x, y, tx_id + 1i32)) / 32i32;
+                uint8:px = 16u8;
+
+                if (tx_id == 0i32) {
+                    if (y < 26i32) {
+                        int32:damp = (raw tex_noise(x / 2i32, y / 2i32, 91i32)) / 28i32;
+                        px = (142i32 + (n / 2i32) - damp) =>! uint8;
+                    } else {
+                        if (y < 30i32) {
+                            px = (106i32 + ((29i32 - y) * 3i32)) =>! uint8;
+                        } else {
+                            int32:px_mod = x & 15i32;
+                            bool:frame = (px_mod < 2i32) || (px_mod > 13i32) || (y < 33i32) || (y > 60i32);
+                            bool:bevel = (px_mod == 2i32) || (px_mod == 13i32) || (y == 33i32) || (y == 60i32);
+                            int32:grain = (raw tex_noise(x, y / 4i32, 17i32)) / 32i32;
+                            if (bevel) {
+                                px = (52i32 + (grain / 2i32)) =>! uint8;
+                            } else {
+                                if (frame) {
+                                    px = (40i32 + (grain / 2i32)) =>! uint8;
+                                } else {
+                                    px = (45i32 + grain) =>! uint8;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                if (tx_id == 1i32) {
+                    int32:dx = raw abs_i32((x & 15i32) - 8i32);
+                    int32:dy = raw abs_i32((y & 15i32) - 8i32);
+                    int32:dm = dx + dy;
+                    bool:motif = (dm == 6i32) || (dm == 7i32) || ((dx <= 1i32) && (dy <= 3i32)) || ((dy <= 1i32) && (dx <= 3i32));
+                    if ((y < 3i32) || (y > 60i32)) {
+                        px = (108i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        if (motif) {
+                            px = (104i32 + (n / 2i32)) =>! uint8;
+                        } else {
+                            px = (74i32 + (n / 2i32) - (y / 16i32)) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 2i32) {
+                    int32:row = y / 16i32;
+                    int32:bx = (x + ((row & 1i32) * 16i32)) & 31i32;
+                    int32:by = y & 15i32;
+                    if ((by == 0i32) || (bx == 0i32)) {
+                        px = (6i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        int32:blk_tone = ((raw tex_noise(row, (x + ((row & 1i32) * 16i32)) / 32i32, 55i32)) / 32i32);
+                        px = (14i32 + blk_tone + (n / 2i32)) =>! uint8;
+                    }
+                } else {
+                if (tx_id == 3i32) {
+                    int32:brow = y / 8i32;
+                    int32:bx2 = (x + ((brow & 1i32) * 8i32)) & 15i32;
+                    int32:by2 = y & 7i32;
+                    if ((by2 == 0i32) || (bx2 == 0i32)) {
+                        px = (10i32 + (n / 3i32)) =>! uint8;
+                    } else {
+                        px = (67i32 + (n / 2i32) + ((brow * 3i32) & 3i32)) =>! uint8;
+                    }
+                } else {
+                if (tx_id == 4i32) {
+                    int32:cell = ((x / 8i32) + (y / 8i32)) & 1i32;
+                    int32:plank = 0i32;
+                    int32:seam = 0i32;
+                    if (cell == 0i32) {
+                        plank = (y & 7i32);
+                        seam = (x & 7i32);
+                    } else {
+                        plank = (x & 7i32);
+                        seam = (y & 7i32);
+                    }
+                    if ((plank == 0i32) || (seam == 0i32)) {
+                        px = 35u8;
+                    } else {
+                        px = (43i32 + ((cell * 4i32) + (n / 2i32))) =>! uint8;
+                    }
+                } else {
+                if (tx_id == 5i32) {
+                    int32:u = (x + y) / 16i32;
+                    int32:v = (x - y + 128i32) / 16i32;
+                    bool:edge = (((x + y) & 15i32) == 0i32) || (((x - y + 128i32) & 15i32) == 0i32);
+                    int32:vein = (raw tex_noise(x / 2i32, (x + y) / 3i32, 77i32)) / 32i32;
+                    if (edge) {
+                        px = 12u8;
+                    } else {
+                        if (((u + v) & 1i32) == 0i32) {
+                            px = (146i32 + (vein / 2i32)) =>! uint8;
+                        } else {
+                            px = (10i32 + (vein / 2i32)) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 6i32) {
+                    int32:cx = raw abs_i32(x - 32i32);
+                    int32:cy = raw abs_i32(y - 32i32);
+                    if ((cx < 5i32) && (cy < 5i32)) {
+                        px = (108i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        if ((cx > 26i32) || (cy > 26i32) || (cx == 20i32) || (cy == 20i32)) {
+                            px = (135i32 + (n / 3i32)) =>! uint8;
+                        } else {
+                            px = (141i32 + (n / 3i32)) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 7i32) {
+                    bool:lock_plate = (x >= 26i32) && (x <= 37i32) && (y >= 28i32) && (y <= 40i32);
+                    bool:keyhole = (x >= 31i32) && (x <= 32i32) && (y >= 32i32) && (y <= 37i32);
+                    if (keyhole) {
+                        px = 2u8;
+                    } else {
+                        if (lock_plate) {
+                            px = (110i32 + (n / 2i32)) =>! uint8;
+                        } else {
+                            bool:rib = ((x & 7i32) < 2i32) || ((y & 15i32) < 2i32);
+                            bool:rivet = ((x & 7i32) == 4i32) && ((y & 15i32) == 8i32);
+                            if (rivet) {
+                                px = 26u8;
+                            } else {
+                                if (rib) {
+                                    px = (19i32 + (n / 3i32)) =>! uint8;
+                                } else {
+                                    px = (11i32 + (n / 2i32)) =>! uint8;
+                                }
+                            }
+                        }
+                    }
+                } else {
+                if (tx_id == 8i32) {
+                    int32:xm = x & 7i32;
+                    bool:bar = (xm == 3i32) || (xm == 4i32);
+                    bool:rail = (y < 4i32) || (y > 59i32) || ((y >= 29i32) && (y <= 32i32));
+                    bool:finial = (y >= 6i32) && (y <= 10i32) && ((xm == 2i32) || (xm == 5i32));
+                    if (bar || rail || finial) {
+                        px = (14i32 + ((xm & 1i32) * 6i32) + (n / 3i32)) =>! uint8;
+                    } else {
+                        px = 0u8;
+                    }
+                } else {
+                if (tx_id == 9i32) {
+                    int32:cx9 = raw abs_i32(x - 32i32);
+                    bool:arch_stone = (cx9 > 24i32) || (y < 5i32) || (y > 58i32) || ((y < 22i32) && ((cx9 + ((22i32 - y) * 3i32 / 4i32)) > 25i32));
+                    bool:mullion = (cx9 <= 1i32) || (y == 32i32) || (((x + y) & 7i32) == 0i32) || (((x - y + 64i32) & 7i32) == 0i32);
+                    if (arch_stone) {
+                        px = (13i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        if (mullion) {
+                            px = 7u8;
+                        } else {
+                            int32:rain = (raw tex_noise(x, y / 6i32, 203i32)) / 26i32;
+                            px = (176i32 + rain) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 10i32) {
+                    int32:sy = y & 15i32;
+                    if ((x < 3i32) || (x > 60i32) || (sy < 2i32)) {
+                        px = (38i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        int32:book = x / 5i32;
+                        int32:bcol = (raw tex_noise(book, y / 16i32, 303i32)) & 3i32;
+                        if ((x % 5i32) == 0i32) {
+                            px = 34u8;
+                        } else {
+                            if (sy < 4i32) {
+                                px = 5u8;
+                            } else {
+                                if (bcol == 0i32) { px = (76i32 + (n / 2i32)) =>! uint8; }
+                                if (bcol == 1i32) { px = (46i32 + (n / 2i32)) =>! uint8; }
+                                if (bcol == 2i32) { px = (105i32 + (n / 2i32)) =>! uint8; }
+                                if (bcol == 3i32) { px = (172i32 + (n / 2i32)) =>! uint8; }
+                            }
+                        }
+                    }
+                } else {
+                if (tx_id == 11i32) {
+                    bool:frame11 = ((x & 15i32) == 0i32) || ((x & 15i32) == 15i32) || ((y & 15i32) == 0i32) || (y > 54i32);
+                    if (frame11) {
+                        px = (149i32 + (n / 3i32)) =>! uint8;
+                    } else {
+                        px = (182i32 + ((64i32 - y) / 8i32)) =>! uint8;
+                    }
+                } else {
+                if (tx_id == 12i32) {
+                    int32:cx12 = raw abs_i32(x - 32i32);
+                    bool:pilaster = (cx12 > 23i32) || ((y < 18i32) && ((cx12 + (18i32 - y)) > 26i32));
+                    if (pilaster) {
+                        px = (147i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        if (y < 38i32) {
+                            px = (184i32 + ((38i32 - y) / 6i32)) =>! uint8;
+                        } else {
+                            px = (206i32 + (n / 2i32)) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 13i32) {
+                    int32:ex = ((x + ((y & 7i32) - 3i32)) & 15i32) - 8i32;
+                    int32:ey = (y & 15i32) - 8i32;
+                    int32:ed = (ex * ex) + (ey * ey * 2i32);
+                    if (ed <= 4i32) {
+                        px = 252u8;
+                    } else {
+                        if ((ed >= 14i32) && (ed <= 26i32)) {
+                            px = (212i32 + (n / 2i32)) =>! uint8;
+                        } else {
+                            px = (232i32 + (n / 2i32)) =>! uint8;
+                        }
+                    }
+                } else {
+                if (tx_id == 14i32) {
+                    int32:vx = x - 32i32;
+                    int32:vy = y - 32i32;
+                    int32:ring = ((vx * vx) + (vy * vy)) / 36i32;
+                    int32:twist = ((x + ring) / 8i32) + ((y - ring) / 8i32);
+                    if ((twist & 1i32) == 0i32) {
+                        px = (204i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        px = (230i32 + (n / 2i32)) =>! uint8;
+                    }
+                } else {
+                    int32:wave = (x + ((y & 7i32) - 4i32)) & 15i32;
+                    if ((wave < 3i32) || ((y & 15i32) < 2i32)) {
+                        px = (242i32 + (n / 2i32)) =>! uint8;
+                    } else {
+                        px = (198i32 + (n / 2i32)) =>! uint8;
+                    }
+                }}}}}}}}}}}}}}}
+
+                drop list_push(@tx, px);
+                x = x + 1i32;
+            }
+            y = y + 1i32;
+        }
+        tx_id = tx_id + 1i32;
+    }
+    pass tx;
+};
+
+// Generates all 16 procedural 32x32 sprites (0..3 Delusion foes A, 4..7 Reality props, 8..11 pickups/orb, 12..14 Delusion foes B, 15 Clinical Journal Page).
+func:build_sprites = List<uint8>() never fails {
+    List<uint8>:sp = raw list_init::<uint8>(16384i64);
+    int32:sid = 0i32;
+    while (sid < 16i32) decreases (16i32 - sid) {
+        int32:y = 0i32;
+        while (y < 32i32) decreases (32i32 - y) {
+            int32:x = 0i32;
+            while (x < 32i32) decreases (32i32 - x) {
+                int32:cx = raw abs_i32(x - 16i32);
+                uint8:px = 0u8;
+
+                if ((sid == 0i32) || (sid == 12i32)) {
+                    // SPR_ORDERLY (Frame A & striding/striking Frame B)
+                    int32:by_off = 0i32;
+                    if (sid == 12i32) { by_off = 1i32; }
+                    bool:head = (y >= (3i32 + by_off)) && (y <= (10i32 + by_off)) && (cx <= 4i32);
+                    bool:eyes = (y == (6i32 + by_off)) && ((x == 14i32) || (x == 18i32));
+                    bool:crack = (x == 17i32) && (y >= (4i32 + by_off)) && (y <= (9i32 + by_off));
+                    bool:coat = (y >= 11i32) && (y <= 29i32) && (cx <= (4i32 + ((y - 11i32) / 4i32)));
+                    bool:blade = (x >= 23i32) && (x <= 24i32) && (y >= 6i32) && (y <= 16i32);
+                    if (sid == 12i32) {
+                        blade = (x >= 22i32) && (x <= 26i32) && (y >= 11i32) && (y <= 13i32);
+                    }
+                    if (eyes) { px = 216u8; }
+                    else { if (crack) { px = 68u8; }
+                    else { if (head) { px = 152u8; }
+                    else { if (blade) { px = 184u8; }
+                    else { if (coat) {
+                        if ((cx <= 1i32) && (y < 22i32)) { px = 78u8; } else { px = (10i32 + (cx & 3i32)) =>! uint8; }
+                    }}}}}
+                } else {
+                if ((sid == 1i32) || (sid == 13i32)) {
+                    // SPR_SENTINEL (Frame A & swung-pendulum Frame B)
+                    bool:helm = (y >= 2i32) && (y <= 8i32) && (cx <= 4i32);
+                    bool:torso = (y >= 9i32) && (y <= 23i32) && (cx <= 7i32);
+                    bool:legs = (y >= 24i32) && (y <= 30i32) && ((cx >= 2i32) && (cx <= 5i32));
+                    int32:pend_x = 16i32;
+                    if (sid == 13i32) { pend_x = 18i32; } else { pend_x = 14i32; }
+                    bool:core = (y >= 13i32) && (y <= 18i32) && ((raw abs_i32(x - pend_x)) <= 2i32);
+                    if (core) { px = 124u8; }
+                    else { if (helm || torso || legs) {
+                        if ((x == 16i32) || (y == 9i32) || (y == 23i32)) { px = 98u8; }
+                        else { px = (108i32 + ((x + y) & 7i32)) =>! uint8; }
+                    }}
+                } else {
+                if ((sid == 2i32) || (sid == 14i32)) {
+                    // SPR_APPARITION (Frame A & billowing spectral hem Frame B)
+                    int32:phase_s = 5i32;
+                    if (sid == 14i32) { phase_s = 7i32; }
+                    int32:tatter = (((x * phase_s) + sid) & 3i32);
+                    bool:shroud = (y >= 4i32) && (y <= (27i32 - tatter)) && (cx <= (3i32 + ((y - 4i32) / 3i32)));
+                    bool:eyes2 = (y == 9i32) && ((x == 14i32) || (x == 18i32));
+                    if (eyes2) { px = 126u8; }
+                    else { if (shroud) { px = (236i32 + ((28i32 - y) / 2i32)) =>! uint8; } }
+                } else {
+                if (sid == 3i32) {
+                    // SPR_WARDEN
+                    bool:crown = (y >= 1i32) && (y <= 5i32) && (cx <= 6i32) && (((x & 1i32) == 0i32) || (y >= 4i32));
+                    bool:body3 = (y >= 6i32) && (y <= 30i32) && (cx <= (6i32 + ((y - 6i32) / 5i32)));
+                    bool:lanterns = (y >= 12i32) && (y <= 16i32) && ((cx >= 8i32) && (cx <= 10i32));
+                    bool:visor = (y == 8i32) && (cx <= 4i32);
+                    if (lanterns || visor) { px = 252u8; }
+                    else { if (crown) { px = 114u8; }
+                    else { if (body3) { px = (72i32 + (cx * 2i32)) =>! uint8; } }}
+                } else {
+                if (sid == 4i32) {
+                    // SPR_COATRACK
+                    int32:brim = 2i32;
+                    if (y == 7i32) { brim = 4i32; }
+                    bool:hat = (y >= 4i32) && (y <= 7i32) && (cx <= brim);
+                    bool:pole = (cx <= 1i32) && (y >= 8i32) && (y <= 29i32);
+                    bool:hooks = (y == 9i32) && (cx <= 5i32);
+                    bool:draped_coat = (y >= 11i32) && (y <= 23i32) && (x >= 12i32) && (x <= 20i32);
+                    bool:feet = (y >= 28i32) && (y <= 30i32) && (cx <= 5i32);
+                    if (hat || draped_coat) { px = 18u8; }
+                    else { if (pole || hooks || feet) { px = 48u8; } }
+                } else {
+                if (sid == 5i32) {
+                    // SPR_CLOCK
+                    bool:case_box = (y >= 3i32) && (y <= 30i32) && (cx <= 5i32);
+                    bool:dial = (y >= 5i32) && (y <= 11i32) && (cx <= 3i32);
+                    bool:hands = ((x == 16i32) && (y >= 6i32) && (y <= 8i32)) || ((y == 8i32) && (x >= 16i32) && (x <= 18i32));
+                    bool:pend = (y >= 15i32) && (y <= 23i32) && (cx <= 1i32);
+                    if (hands) { px = 4u8; }
+                    else { if (dial) { px = 152u8; }
+                    else { if (pend) { px = 118u8; }
+                    else { if (case_box) { px = (44i32 + (cx * 2i32)) =>! uint8; } }}}
+                } else {
+                if (sid == 6i32) {
+                    // SPR_DRAPED_MIRROR
+                    bool:stand6 = ((cx == 5i32) && (y >= 10i32) && (y <= 30i32)) || ((y == 29i32) && (cx <= 6i32));
+                    bool:sheet = (y >= 5i32) && (y <= 25i32) && (cx <= 4i32);
+                    if (sheet) { px = (144i32 + (cx * 2i32)) =>! uint8; }
+                    else { if (stand6) { px = 46u8; } }
+                } else {
+                if (sid == 7i32) {
+                    // SPR_WINGBACK_CHAIR
+                    bool:back7 = (y >= 8i32) && (y <= 23i32) && (cx <= 6i32);
+                    bool:arms7 = (y >= 17i32) && (y <= 24i32) && (cx <= 8i32);
+                    bool:legs7 = (y >= 25i32) && (y <= 30i32) && ((cx == 5i32) || (cx == 6i32));
+                    if (arms7 || back7) {
+                        if (((x + y) & 3i32) == 0i32) { px = 72u8; } else { px = 82u8; }
+                    } else {
+                        if (legs7) { px = 44u8; }
+                    }
+                } else {
+                if (sid == 8i32) {
+                    bool:cork = (y >= 14i32) && (y <= 16i32) && (cx <= 1i32);
+                    bool:vial = (y >= 17i32) && (y <= 28i32) && (cx <= 3i32);
+                    if (cork) { px = 50u8; }
+                    else { if (vial) { px = (178i32 + (28i32 - y)) =>! uint8; } }
+                } else {
+                if (sid == 9i32) {
+                    bool:handle9 = (y == 15i32) && (cx <= 2i32);
+                    bool:can = (y >= 17i32) && (y <= 29i32) && (cx <= 4i32);
+                    if (handle9 || can) { px = (108i32 + (cx * 3i32)) =>! uint8; }
+                } else {
+                if (sid == 10i32) {
+                    bool:bow = (y >= 14i32) && (y <= 19i32) && (cx <= 3i32) && ((cx >= 2i32) || (y == 14i32) || (y == 19i32));
+                    bool:shaft = (x == 16i32) && (y >= 20i32) && (y <= 28i32);
+                    bool:teeth = (y >= 25i32) && (y <= 28i32) && (x >= 17i32) && (x <= 19i32) && ((y & 1i32) == 1i32);
+                    if (bow || shaft || teeth) { px = 122u8; }
+                } else {
+                if (sid == 11i32) {
+                    int32:dy11 = y - 16i32;
+                    int32:dx11 = x - 16i32;
+                    int32:r2 = (dx11 * dx11) + (dy11 * dy11);
+                    if (r2 <= 9i32) { px = 254u8; }
+                    else { if (r2 <= 25i32) { px = 244u8; } }
+                } else {
+                    // SPR_JOURNAL_PAGE (15): ivory clinical case-file folio with crimson wax seal & ink lines
+                    bool:folio = (y >= 13i32) && (y <= 28i32) && (cx <= 5i32);
+                    bool:seal = (y >= 23i32) && (y <= 25i32) && (x >= 17i32) && (x <= 19i32);
+                    bool:ink = ((y == 16i32) || (y == 19i32) || (y == 22i32)) && (cx <= 3i32);
+                    if (seal) { px = 86u8; }
+                    else { if (ink) { px = 38u8; }
+                    else { if (folio) { px = 152u8; } }}
+                }}}}}}}}}}}}
+
+                drop list_push(@sp, px);
+                x = x + 1i32;
+            }
+            y = y + 1i32;
+        }
+        sid = sid + 1i32;
+    }
+    pass sp;
+};
+
+fixed uint32[96 * 2]:K_FONT_PACKED = [
+    0u32, 0u32, 404232216u32, 402659328u32, 1819026432u32, 0u32, 1828613228u32, 4268490752u32,
+    410935356u32, 108795904u32, 3335264304u32, 1724252160u32, 946616438u32, 3698720768u32, 404238336u32, 0u32,
+    202911792u32, 806882304u32, 806882316u32, 202911744u32, 6700287u32, 1013317632u32, 1579134u32, 404226048u32,
+    0u32, 404238336u32, 126u32, 0u32, 0u32, 404226048u32, 101455920u32, 1623195648u32,
+    2093403870u32, 4142300160u32, 406329368u32, 404258304u32, 2093354040u32, 1623653888u32, 2093352508u32, 113671168u32,
+    473722060u32, 4262202368u32, 4274060294u32, 113671168u32, 945864956u32, 3334896640u32, 4274392088u32, 808464384u32,
+    2093401724u32, 3334896640u32, 2093401726u32, 101480448u32, 1579008u32, 404226048u32, 1579008u32, 404238336u32,
+    202911840u32, 806882304u32, 32256u32, 2113929216u32, 1613764620u32, 405823488u32, 2093354008u32, 402659328u32,
+    2093407966u32, 3737155584u32, 946652870u32, 4274439680u32, 4234569340u32, 1718025216u32, 1013366976u32, 3227925504u32,
+    4167853670u32, 1718417408u32, 4267862136u32, 1751318016u32, 4267862136u32, 1751183360u32, 1013366976u32, 3462807040u32,
+    3334915838u32, 3334915584u32, 1008211992u32, 404241408u32, 504105996u32, 3435952128u32, 3865472120u32, 1818682880u32,
+    4032847968u32, 1650916864u32, 3337551614u32, 3603351040u32, 3337025246u32, 3469133312u32, 2093401798u32, 3334896640u32,
+    4234569340u32, 1616965632u32, 2093401798u32, 3604904966u32, 4234569340u32, 1818682880u32, 2093375544u32, 247888896u32,
+    2119833624u32, 404241408u32, 3334915782u32, 3334896640u32, 3334915782u32, 1815613440u32, 3334919934u32, 4277061120u32,
+    3328981048u32, 1824966144u32, 1717986876u32, 404241408u32, 4274424856u32, 845610496u32, 1009791024u32, 808467456u32,
+    3227529240u32, 201719808u32, 1007422476u32, 202128384u32, 272133318u32, 0u32, 0u32, 255u32,
+    806882304u32, 0u32, 30732u32, 2093774336u32, 3764419686u32, 1718017024u32, 31942u32, 3234233344u32,
+    470580428u32, 3435951616u32, 31942u32, 4274027520u32, 1013342456u32, 1616965632u32, 30412u32, 3430681848u32,
+    3764415606u32, 1718019584u32, 402667544u32, 404241408u32, 100664838u32, 107374140u32, 3764414060u32, 2020402688u32,
+    941103128u32, 404241408u32, 60670u32, 3603351040u32, 56422u32, 1717986816u32, 31942u32, 3334896640u32,
+    56422u32, 1719427312u32, 30412u32, 3430681630u32, 56438u32, 1616965632u32, 31936u32, 2080831488u32,
+    808516656u32, 808852480u32, 52428u32, 3435951616u32, 50886u32, 1815613440u32, 50902u32, 4268518400u32,
+    50796u32, 946652672u32, 50886u32, 3463841404u32, 64664u32, 811924480u32, 472920288u32, 808459264u32,
+    404232192u32, 404232192u32, 3761254428u32, 808509440u32, 1994129408u32, 0u32, 4278124286u32, 4278124032u32
+];
+
+func:build_font = List<uint8>() never fails {
+    List<uint8>:f = raw list_init::<uint8>(768i64);
+    int64:g = 0i64;
+    while (g < 96i64) decreases (96i64 - g) {
+        uint32:hi = K_FONT_PACKED[g * 2i64];
+        uint32:lo = K_FONT_PACKED[(g * 2i64) + 1i64];
+        drop list_push(@f, ((hi >> 24u32) & 255u32) =>! uint8);
+        drop list_push(@f, ((hi >> 16u32) & 255u32) =>! uint8);
+        drop list_push(@f, ((hi >>  8u32) & 255u32) =>! uint8);
+        drop list_push(@f, ( hi           & 255u32) =>! uint8);
+        drop list_push(@f, ((lo >> 24u32) & 255u32) =>! uint8);
+        drop list_push(@f, ((lo >> 16u32) & 255u32) =>! uint8);
+        drop list_push(@f, ((lo >>  8u32) & 255u32) =>! uint8);
+        drop list_push(@f, ( lo           & 255u32) =>! uint8);
+        g = g + 1i64;
+    }
+    pass f;
+};
+
+pub func:init_asset_bank = AssetBank() never fails {
+    List<uint32>:pal = raw build_palette();
+    List<uint8>:cm = raw build_colormaps(@pal);
+    List<uint8>:tx = raw build_textures();
+    List<uint8>:sp = raw build_sprites();
+    List<uint8>:fn = raw build_font();
+    pass AssetBank{
+        pal_rgb: move(pal),
+        cmaps: move(cm),
+        textures: move(tx),
+        sprites: move(sp),
+        font8x8: move(fn)
+    };
+};
+
+pub func:resolve_texture_id = int32(int32:tex_id, bool:delusion_active) never fails {
+    if (tex_id == 99i32) { pass 99i32; } // TEX_SKY_PARALLAX sentinel preserved!
+    int32:t = tex_id & 15i32;
+    if (!delusion_active) { pass t; }
+    if (t == 1i32) { pass 13i32; }
+    if ((t == 4i32) || (t == 5i32)) { pass 14i32; }
+    if ((t == 0i32) || (t == 2i32)) { pass 15i32; }
+    pass t;
+};
+
+// Maps an entity kind (`ENT_*`) to its `32x32` sprite ID (`SPR_*`) under Reality (`lucid`) vs animated Delusion (`!lucid`).
+pub func:resolve_entity_sprite = int32(int32:ent_kind, bool:lucid_reality, int32:anim_tic) never fails {
+    bool:alt = ((anim_tic & 16i32) != 0i32);
+    if (ent_kind == 1i32) {
+        if (lucid_reality) { pass 4i32; }
+        if (alt) { pass 12i32; }
+        pass 0i32;
+    }
+    if (ent_kind == 2i32) {
+        if (lucid_reality) { pass 5i32; }
+        if (alt) { pass 13i32; }
+        pass 1i32;
+    }
+    if (ent_kind == 3i32) {
+        if (lucid_reality) { pass 6i32; }
+        if (alt) { pass 14i32; }
+        pass 2i32;
+    }
+    if (ent_kind == 4i32) { if (lucid_reality) { pass 7i32; } pass 3i32; }
+    if (ent_kind == 5i32) { pass 8i32; }
+    if (ent_kind == 6i32) { pass 9i32; }
+    if (ent_kind == 7i32) { pass 10i32; }
+    if (ent_kind == 10i32) { pass 15i32; } // Clinical Journal Page
+    pass 11i32;
+};

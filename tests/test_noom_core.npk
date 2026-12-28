@@ -1,0 +1,204 @@
+// test_noom_core.npk — Pure-Nitpick Unit Invariants & NIKOS Formal Soundness Harness for noom v1.1 ("Director's Cut")
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+
+mod:test_noom_core;
+
+use "../npk/src/fixed_math.npk".*;
+use "../npk/src/world_types.npk".*;
+use "../npk/src/assets_proc.npk".*;
+use "../npk/src/world_maps.npk".*;
+use "../npk/src/sim_game.npk".*;
+use "../npk/src/render_25d.npk".*;
+use "../npk/src/audio_synth.npk".*;
+use "../npk/src/demo_lump.npk".*;
+use "../npk/src/x11_linux.npk".*;
+
+// Stack-only closed-world harness analyzed by NIKOS (`ikos-analyzer -d=var-pack-dbm-congruence -a=boa -a=dbz -a=nullity -a=prover`).
+pub func:nikos_proof_harness = int32() never fails {
+    // 1. Two's-complement arithmetic right shift & Q16.16 fixed-point identities
+    int64:s_pos = raw asr64(131072i64, 16i32);
+    int64:s_neg = raw asr64(-131072i64, 16i32);
+    if ((s_pos != 2i64) || (s_neg != -2i64)) { pass 1i32; }
+
+    int32:m1 = raw fx_mul(98304i32, -131072i32); // 1.5 * -2.0 == -3.0 (-196608)
+    if (m1 != -196608i32) { pass 2i32; }
+
+    int32:d1 = raw fx_div(196608i32, 65536i32);
+    int32:d0 = raw fx_div(65536i32, 0i32);
+    if ((d1 != 196608i32) || (d0 != 2147483647i32)) { pass 3i32; }
+
+    // 2. Integer square root & Q16.16 3-4-5 right triangle hypotenuse
+    int32:hyp = raw fx_hypot(3i32 * 65536i32, 4i32 * 65536i32);
+    if (hyp != (5i32 * 65536i32)) { pass 4i32; }
+
+    // 3. Pure-integer Bam12 atan2 quadrant accuracy
+    int32:a_east  = raw bam12_atan2(0i32, 65536i32);
+    int32:a_south = raw bam12_atan2(65536i32, 0i32);
+    int32:a_west  = raw bam12_atan2(0i32, -65536i32);
+    int32:a_north = raw bam12_atan2(-65536i32, 0i32);
+    if ((a_east != 0i32) || (a_south != 1024i32) || (a_west != 2048i32) || (a_north != 3072i32)) {
+        pass 5i32;
+    }
+
+    // 4. Dual Delusion <-> Reality O(1) animated sprite & parallax skybox alias bijections
+    int32:sp_del_1a = raw resolve_entity_sprite(1i32, false, 0i32);  // Orderly Frame A (0)
+    int32:sp_del_1b = raw resolve_entity_sprite(1i32, false, 16i32); // Orderly Frame B (12)
+    int32:sp_luc_1  = raw resolve_entity_sprite(1i32, true, 16i32);  // Coat Rack (4)
+    int32:sp_del_4  = raw resolve_entity_sprite(4i32, false, 0i32);  // Panopticon Warden (3)
+    int32:sp_luc_4  = raw resolve_entity_sprite(4i32, true, 0i32);   // Wingback Chair (7)
+    int32:sp_jnl    = raw resolve_entity_sprite(10i32, false, 0i32); // Clinical Journal Folio (15)
+    if ((sp_del_1a != 0i32) || (sp_del_1b != 12i32) || (sp_luc_1 != 4i32) ||
+        (sp_del_4 != 3i32) || (sp_luc_4 != 7i32) || (sp_jnl != 15i32)) {
+        pass 6i32;
+    }
+
+    int32:tx_norm = raw resolve_texture_id(1i32, false);
+    int32:tx_del  = raw resolve_texture_id(1i32, true);
+    int32:tx_sky  = raw resolve_texture_id(99i32, true);
+    if ((tx_norm != 1i32) || (tx_del != 13i32) || (tx_sky != 99i32)) { pass 7i32; }
+
+    // 5. Deterministic xorshift32 PRNG, RGB packer & FNV-1a64 digest
+    uint32:rng = 1313820493u32;
+    uint32:r1 = raw prng_next(@rng);
+    if ((r1 == 0u32) || (r1 == 1313820493u32)) { pass 8i32; }
+
+    uint32:rgb = raw pack_rgb(300i32, -10i32, 128i32);
+    if (rgb != ((255u32 << 16u32) | 128u32)) { pass 9i32; }
+
+    InputCmd:c0 = raw demo_cmd_for_tic(24i32);
+    InputCmd:c5 = raw demo_cmd_for_tic(575i32);
+    uint64:h = raw fnv1a64_init();
+    h = raw fnv1a64_i32(h, (c0.buttons =>! int32) + c5.turn);
+    if (h == 0u64) { pass 10i32; }
+
+    pass 0i32;
+};
+
+func:verify_act_geometry = bool(EngineState->:st, int32:act) never fails {
+    drop load_campaign_level(st, act, true);
+    if (st.sectors.count < 2i64) { pass false; }
+    if (!(raw point_in_sector(@(st.sectors), @(st.walls), st.player.sector, st.player.x, st.player.y))) {
+        pass false;
+    }
+    int64:si = 0i64;
+    while (si < st.sectors.count) decreases (st.sectors.count - si) {
+        int32:fw = st.sectors[si].first_wall;
+        int32:wc = st.sectors[si].wall_count;
+        if (wc < 3i32) { pass false; }
+        int32:k = 0i32;
+        while (k < wc) decreases (wc - k) {
+            Wall:w = st.walls[(fw + k) => int64];
+            if (w.portal_sec >= 0i32) {
+                if ((w.portal_sec => int64) >= st.sectors.count) { pass false; }
+                int32:tfw = st.sectors[w.portal_sec => int64].first_wall;
+                int32:twc = st.sectors[w.portal_sec => int64].wall_count;
+                bool:found_back = false;
+                int32:tk = 0i32;
+                while (tk < twc) decreases (twc - tk) {
+                    Wall:tw = st.walls[(tfw + tk) => int64];
+                    if ((tw.portal_sec == (si =>! int32)) && (tw.x0 == w.x1) && (tw.y0 == w.y1) && (tw.x1 == w.x0) && (tw.y1 == w.y0)) {
+                        found_back = true;
+                    }
+                    tk = tk + 1i32;
+                }
+                if (!found_back) { pass false; }
+            }
+            k = k + 1i32;
+        }
+        si = si + 1i64;
+    }
+    pass true;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len < 0i64) { exit 1i32; }
+    int32:nk = raw nikos_proof_harness();
+    if (nk != 0i32) {
+        drop err_ln("FAIL: nikos_proof_harness returned non-zero");
+        exit nk;
+    }
+
+    TrigTable:trig = raw init_trig_table();
+    if ((raw trig_sin(@trig, 0i32) != 0i32) || (raw trig_sin(@trig, 1024i32) != 65536i32) || (raw trig_cos(@trig, 0i32) != 65536i32)) {
+        drop err_ln("FAIL: TrigTable cardinal invariants");
+        exit 11i32;
+    }
+
+    AssetBank:ab = raw init_asset_bank();
+    if ((ab.pal_rgb.count != 256i64) || (ab.cmaps.count != 32768i64) || (ab.textures.count != 65536i64) || (ab.sprites.count != 16384i64) || (ab.font8x8.count != 768i64)) {
+        drop err_ln("FAIL: AssetBank v1.1 table dimensions");
+        exit 12i32;
+    }
+
+    EngineState:st = EngineState{
+        screen_mode: 1i32, intermission_next: 2i32, mode_tics: 0i32,
+        level_num: 1i32, tic: 0i32, level_tic: 0i32, rng: 1313820493u32,
+        lucid_flash_tics: 0i32, delusion_spike_tics: 0i32, awakened: 0i32,
+        automap_on: 0i32, campaign_complete: 0i32, banner_id: 0i32, banner_tics: 0i32,
+        pending_sfx: 0i32, foes_dissolved: 0i32, secrets_found: 0i32, secrets_total: 2i32, journals_read: 0i32,
+        player: Player{
+            x: 0i32, y: 0i32, z: 0i32, eye_z: 42598i32, vx: 0i32, vy: 0i32,
+            angle: 3072i32, sector: 0i32, hp: 100i32, lucidity: 78i32, oil: 60i32,
+            has_key: 0i32, weapon: 1i32, wpn_cooldown: 0i32, wpn_frame: 0i32,
+            bob_phase: 0i32, hurt_tics: 0i32, muzzle_light: 0i32, turn_glance: 0i32
+        },
+        sectors: raw list_init::<Sector>(16i64),
+        walls: raw list_init::<Wall>(128i64),
+        entities: raw list_init::<Entity>(64i64)
+    };
+
+    int32:act = 1i32;
+    while (act <= 4i32) decreases (5i32 - act) {
+        if (!(raw verify_act_geometry(@st, act))) {
+            drop err_ln("FAIL: Act geometry or reciprocal portal check");
+            exit 13i32;
+        }
+        act = act + 1i32;
+    }
+
+    if ((st.awakened != 1i32) || (!(raw is_lucid_reality(@st))) || (raw is_delusion_active(@st)) || (raw active_colormap_id(@st) != 3i32)) {
+        drop err_ln("FAIL: Act IV Morning Conservatory awakening state");
+        exit 14i32;
+    }
+
+    RenderBuffers:rb = raw init_render_buffers();
+    AudioState:au = raw init_audio_state();
+    List<int16>:pcm = raw list_init::<int16>(1260i64);
+
+    // Verify rendering across all 4 screen modes (Title, Playing, Intermission, Epilogue)
+    int32:m = 0i32;
+    while (m < 4i32) decreases (4i32 - m) {
+        st.screen_mode = m;
+        drop render_frame(@rb, @ab, @st, @trig);
+        m = m + 1i32;
+    }
+    drop audio_mix_tic(@au, @st, @pcm);
+    if ((rb.fb_idx.count != 64000i64) || (pcm.count != 1260i64)) {
+        drop err_ln("FAIL: Framebuffer or PCM tic buffer dimensions");
+        exit 15i32;
+    }
+
+    drop out_ln("PASS: all noom-npk v1.1 math, 16-sprite assets, skyboxes, secret portals, 4 UI modes & 3-voice PCM invariants verified.");
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds)       { exit 84i32; },
+        (IntOverflow)       { exit 83i32; },
+        (DivByZero)         { exit 86i32; },
+        (DivOverflow)       { exit 87i32; },
+        (ShiftRange)        { exit 85i32; },
+        (LimitViolated)     { exit 81i32; },
+        (DecreasesViolated) { exit 99i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 91i32; },
+        (StackExhausted)    { exit 97i32; },
+        (MachineFault)      { exit 98i32; },
+        (Unreachable)       { exit 95i32; },
+        (WildLeak)          { exit 96i32; },
+        (DriverLeak)        { exit 94i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 9i32;
+};

@@ -1,0 +1,400 @@
+// main.npk — CLI Entry, Live 35 Hz X11 Loop & Headless Deterministic Lockstep Benchmark Driver for noom-npk
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+
+mod:main;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+use "./assets_proc.npk".*;
+use "./world_maps.npk".*;
+use "./sim_game.npk".*;
+use "./render_25d.npk".*;
+use "./audio_synth.npk".*;
+use "./demo_lump.npk".*;
+use "./x11_linux.npk".*;
+
+func:arg_str = string(cstring:cs) never fails {
+    pass string_concat(string_from_bytes(cs.ptr, cs.len), "");
+};
+
+func:parse_pos_int = int32(string:s, int32:fallback) never fails {
+    fixed uint8[]:b = string_bytes(s);
+    if (b.len == 0i64) { pass fallback; }
+    int32:acc = 0i32;
+    int64:i = 0i64;
+    while (i < b.len) decreases (b.len - i) {
+        uint8:c = b[i];
+        if ((c < 48u8) || (c > 57u8)) { pass fallback; }
+        acc = (acc * 10i32) + ((c - 48u8) => int32);
+        if (acc > 1000000i32) { pass 1000000i32; }
+        i = i + 1i64;
+    }
+    pass acc;
+};
+
+func:is_keyframe_tic = bool(int32:t) never fails {
+    if ((t == 12i32) || (t == 198i32) || (t == 240i32) || (t == 280i32) || (t == 316i32) || (t == 416i32) || (t == 580i32) || (t == 700i32)) {
+        pass true;
+    }
+    pass false;
+};
+
+func:pad4 = string(int32:t) never fails {
+    fixed string[10]:D = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    int32:v = raw clamp_i32(t, 0i32, 9999i32);
+    string:d3 = string_concat(D[(v / 1000i32) => int64], "");
+    string:d2 = string_concat(D[((v / 100i32) % 10i32) => int64], "");
+    string:d1 = string_concat(D[((v / 10i32) % 10i32) => int64], "");
+    string:d0 = string_concat(D[(v % 10i32) => int64], "");
+    pass string_concat(d3, string_concat(d2, string_concat(d1, d0)));
+};
+
+func:join_balanced = string(List<string>->:chunks) never fails {
+    int64:n = (<-chunks).count;
+    if (n == 0i64) { pass ""; }
+    List<string>:cur = raw list_init::<string>(n);
+    int64:i = 0i64;
+    while (i < n) decreases (n - i) {
+        drop list_push(@cur, string_concat((<-chunks)[i], ""));
+        i = i + 1i64;
+    }
+    while (cur.count > 1i64) decreases cur.count {
+        int64:m = cur.count;
+        List<string>:nxt = raw list_init::<string>((m + 1i64) / 2i64);
+        int64:j = 0i64;
+        while (j < m) decreases (m - j) {
+            if ((j + 1i64) < m) {
+                drop list_push(@nxt, string_concat(cur[j], cur[j + 1i64]));
+                j = j + 2i64;
+            } else {
+                drop list_push(@nxt, string_concat(cur[j], ""));
+                j = j + 1i64;
+            }
+        }
+        cur = move(nxt);
+    }
+    pass string_concat(cur[0i64], "");
+};
+
+func:print_help = NIL() never fails {
+    drop out_ln("noom v1.1 (Nitpick build) — The Quiet Ward: Director's Cut");
+    drop out_ln("Usage: noom-npk [options]");
+    drop out_ln("  --headless              Run without opening an X11 window");
+    drop out_ln("  --demo                  Replay the 720-tic Director's Cut deterministic tour");
+    drop out_ln("  --skip-title            Enter active gameplay immediately without Title Screen");
+    drop out_ln("  --grab-mouse            Enable raw X11 WarpPointer mouse-look capture on startup");
+    drop out_ln("  --tics <N>              Override number of tics to run (default: 720 in demo/headless)");
+    drop out_ln("  --level <1..4>          Start in Act 1..4 (default: 1; implies --skip-title unless --demo)");
+    drop out_ln("  --scale <1..4>          X11 window integer scale factor (default: 2 -> 640x400)");
+    drop out_ln("  --audio-fifo <path>     Stream live 22,050 Hz s16le stereo PCM to FIFO");
+    drop out_ln("  --dump-ppm-dir <dir>    Write 8 keyframe .ppm screenshots (frame_0012.ppm .. frame_0700.ppm)");
+    drop out_ln("  --dump-ppm-every <K>    With --dump-ppm-dir, also dump every K-th tic frame");
+    drop out_ln("  --dump-ppm <file.ppm>   Write final rendered frame to a single .ppm file");
+    drop out_ln("  --dump-wav <file.wav>   Write full 22,050 Hz stereo RIFF .wav soundtrack");
+    drop out_ln("  --trace-hashes <f.tsv>  Write per-tic (tic, mode, act, state, frame, audio) FNV-1a64 TSV");
+    drop out_ln("  --bench                 Print cumulative lockstep digest and FPS summary");
+    pass NIL;
+};
+
+func:main = int32(cstring[]:argv) {
+    bool:headless = false;
+    bool:demo_mode = false;
+    bool:bench_mode = false;
+    bool:skip_title = false;
+    bool:grab_mouse = false;
+    bool:explicit_level = false;
+    int32:max_tics = -1i32;
+    int32:start_level = 1i32;
+    int32:scale = 2i32;
+    int32:ppm_every = 0i32;
+    string:audio_fifo = "";
+    string:ppm_dir = "";
+    string:ppm_single = "";
+    string:wav_out = "";
+    string:trace_out = "";
+
+    int64:ai = 1i64;
+    while (ai < argv.len) decreases (argv.len - ai) {
+        string:arg = raw arg_str(argv[ai]);
+        if (string_equals(arg, "--help") || string_equals(arg, "-h")) {
+            drop print_help();
+            exit 0i32;
+        } else {
+        if (string_equals(arg, "--version")) {
+            drop out_ln("noom 1.1.0 (nitpick --extra-picky=no-wildx)");
+            exit 0i32;
+        } else {
+        if (string_equals(arg, "--headless")) {
+            headless = true;
+        } else {
+        if (string_equals(arg, "--demo")) {
+            demo_mode = true;
+        } else {
+        if (string_equals(arg, "--bench")) {
+            bench_mode = true;
+        } else {
+        if (string_equals(arg, "--skip-title")) {
+            skip_title = true;
+        } else {
+        if (string_equals(arg, "--grab-mouse")) {
+            grab_mouse = true;
+        } else {
+        if (string_equals(arg, "--tics") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            max_tics = raw parse_pos_int(raw arg_str(argv[ai]), 720i32);
+        } else {
+        if (string_equals(arg, "--level") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            start_level = raw clamp_i32(raw parse_pos_int(raw arg_str(argv[ai]), 1i32), 1i32, 4i32);
+            explicit_level = true;
+        } else {
+        if (string_equals(arg, "--scale") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            scale = raw clamp_i32(raw parse_pos_int(raw arg_str(argv[ai]), 2i32), 1i32, 4i32);
+        } else {
+        if (string_equals(arg, "--audio-fifo") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            audio_fifo = raw arg_str(argv[ai]);
+        } else {
+        if (string_equals(arg, "--dump-ppm-dir") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            ppm_dir = raw arg_str(argv[ai]);
+        } else {
+        if (string_equals(arg, "--dump-ppm-every") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            ppm_every = raw parse_pos_int(raw arg_str(argv[ai]), 0i32);
+        } else {
+        if (string_equals(arg, "--dump-ppm") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            ppm_single = raw arg_str(argv[ai]);
+        } else {
+        if (string_equals(arg, "--dump-wav") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            wav_out = raw arg_str(argv[ai]);
+        } else {
+        if (string_equals(arg, "--trace-hashes") && ((ai + 1i64) < argv.len)) {
+            ai = ai + 1i64;
+            trace_out = raw arg_str(argv[ai]);
+        } else {
+            drop err_ln(string_concat("error: unknown or incomplete option: ", arg));
+            exit 2i32;
+        }}}}}}}}}}}}}}}}
+        ai = ai + 1i64;
+    }
+
+    if (max_tics < 0i32) {
+        if (demo_mode || headless) {
+            max_tics = raw DEMO_TOTAL_TICS();
+        } else {
+            max_tics = 0i32;
+        }
+    }
+    if (explicit_level && (!demo_mode)) {
+        skip_title = true;
+    }
+
+    TrigTable:trig = raw init_trig_table();
+    AssetBank:assets = raw init_asset_bank();
+    RenderBuffers:rbuf = raw init_render_buffers();
+    AudioState:audio = raw init_audio_state();
+
+    int32:init_mode = 0i32;
+    if (skip_title) { init_mode = 1i32; }
+
+    EngineState:state = EngineState{
+        screen_mode: init_mode,
+        intermission_next: 2i32,
+        mode_tics: 0i32,
+        level_num: start_level,
+        tic: 0i32,
+        level_tic: 0i32,
+        rng: 1313820493u32,
+        lucid_flash_tics: 0i32,
+        delusion_spike_tics: 0i32,
+        awakened: 0i32,
+        automap_on: 0i32,
+        campaign_complete: 0i32,
+        banner_id: 0i32,
+        banner_tics: 0i32,
+        pending_sfx: 0i32,
+        foes_dissolved: 0i32,
+        secrets_found: 0i32,
+        secrets_total: 2i32,
+        journals_read: 0i32,
+        player: Player{
+            x: 0i32, y: 0i32, z: 0i32, eye_z: 42598i32, vx: 0i32, vy: 0i32,
+            angle: 3072i32, sector: 0i32, hp: 100i32, lucidity: 78i32, oil: 60i32,
+            has_key: 0i32, weapon: 1i32, wpn_cooldown: 0i32, wpn_frame: 0i32,
+            bob_phase: 0i32, hurt_tics: 0i32, muzzle_light: 0i32, turn_glance: 0i32
+        },
+        sectors: raw list_init::<Sector>(16i64),
+        walls: raw list_init::<Wall>(64i64),
+        entities: raw list_init::<Entity>(32i64)
+    };
+    drop load_campaign_level(@state, start_level, true);
+    state.screen_mode = init_mode;
+
+    X11Client:x11 = raw x11_empty_client(scale);
+    if (!headless) {
+        x11 = raw x11_connect_window(scale, "noom v1.1 - The Quiet Ward [Nitpick]", grab_mouse);
+        if (!x11.connected) {
+            drop err_ln("error: could not connect to X11 display (set DISPLAY or pass --headless)");
+            exit 1i32;
+        }
+    }
+
+    AudioPipe:apipe = raw audio_pipe_init(audio_fifo);
+    List<int16>:tic_pcm = raw list_init::<int16>(1260i64);
+    List<int16>:wav_pcm = raw list_init::<int16>(1024i64);
+    List<string>:trace_lines = raw list_init::<string>(730i64);
+    if (trace_out.len > 0i64) {
+        drop list_push(@trace_lines, "tic\tmode\tact\tstate_fnv1a64\tframe_fnv1a64\taudio_fnv1a64\n");
+    }
+
+    uint64:cum_hash = raw fnv1a64_init();
+    int64:t0_us = raw monotonic_usec();
+    int32:ran_tics = 0i32;
+
+    int32:loop_cap = 10000000i32;
+    if (max_tics > 0i32) { loop_cap = max_tics; }
+    int32:t = 0i32;
+    while (t < loop_cap) decreases (loop_cap - t) {
+        int64:tic_start_us = raw monotonic_usec();
+
+        InputCmd:cmd = InputCmd{ fwd: 0i32, strafe: 0i32, turn: 0i32, buttons: 0u32, weapon_req: -1i32 };
+        if (!headless) {
+            InputCmd:live_cmd = raw x11_poll_cmd(@x11, state.player.weapon);
+            if (x11.should_quit) { break; }
+            cmd = live_cmd;
+        }
+        if (demo_mode) {
+            cmd = raw demo_cmd_for_tic(t);
+        }
+
+        drop sim_step(@state, @trig, cmd);
+        drop render_frame(@rbuf, @assets, @state, @trig);
+        drop audio_mix_tic(@audio, @state, @tic_pcm);
+        drop audio_pipe_write_tic(@apipe, @tic_pcm);
+
+        if (wav_out.len > 0i64) {
+            int64:si = 0i64;
+            while (si < tic_pcm.count) decreases (tic_pcm.count - si) {
+                drop list_push(@wav_pcm, tic_pcm[si]);
+                si = si + 1i64;
+            }
+        }
+
+        if ((trace_out.len > 0i64) || bench_mode) {
+            uint64:hs = raw hash_engine_state(@state);
+            uint64:hf = raw hash_framebuffer(@rbuf);
+            uint64:ha = raw hash_audio_tic(@tic_pcm);
+            cum_hash = raw fnv1a64_i32(cum_hash, (hs & 4294967295u64) =>! int32);
+            cum_hash = raw fnv1a64_i32(cum_hash, ((hs >> 32u64) & 4294967295u64) =>! int32);
+            cum_hash = raw fnv1a64_i32(cum_hash, (hf & 4294967295u64) =>! int32);
+            cum_hash = raw fnv1a64_i32(cum_hash, ((hf >> 32u64) & 4294967295u64) =>! int32);
+            cum_hash = raw fnv1a64_i32(cum_hash, (ha & 4294967295u64) =>! int32);
+            cum_hash = raw fnv1a64_i32(cum_hash, ((ha >> 32u64) & 4294967295u64) =>! int32);
+
+            if (trace_out.len > 0i64) {
+                string:row = string_concat(int_to_string(t => int64),
+                    string_concat("\t", string_concat(int_to_string(state.screen_mode => int64),
+                    string_concat("\t", string_concat(int_to_string(state.level_num => int64),
+                    string_concat("\t", string_concat(raw u64_to_hex16(hs),
+                    string_concat("\t", string_concat(raw u64_to_hex16(hf),
+                    string_concat("\t", string_concat(raw u64_to_hex16(ha), "\n")))))))))));
+                drop list_push(@trace_lines, move(row));
+            }
+        }
+
+        bool:want_ppm = raw is_keyframe_tic(t);
+        if ((ppm_every > 0i32) && ((t % ppm_every) == 0i32)) { want_ppm = true; }
+        if ((ppm_dir.len > 0i64) && want_ppm) {
+            string:pfile = string_concat(ppm_dir, string_concat("/frame_", string_concat(raw pad4(t), ".ppm")));
+            if (!(raw write_ppm_frame(pfile, @(rbuf.fb_idx), @(assets.pal_rgb)))) {
+                drop err_ln(string_concat("error: failed to write ", pfile));
+                exit 3i32;
+            }
+        }
+
+        if (!headless) {
+            drop x11_present_frame(@x11, @(rbuf.fb_idx), @(assets.pal_rgb));
+            if (x11.should_quit) { break; }
+            if (!bench_mode) {
+                int64:elapsed_tic = (raw monotonic_usec()) - tic_start_us;
+                if (elapsed_tic < 28571i64) {
+                    drop sleep_usec(28571i64 - elapsed_tic);
+                }
+            }
+        }
+
+        ran_tics = ran_tics + 1i32;
+        t = t + 1i32;
+    }
+
+    int64:elapsed_us = (raw monotonic_usec()) - t0_us;
+    if (elapsed_us < 1i64) { elapsed_us = 1i64; }
+
+    drop audio_pipe_close(@apipe);
+    if (!headless) {
+        drop x11_close_window(@x11);
+    }
+
+    if (ppm_single.len > 0i64) {
+        if (!(raw write_ppm_frame(ppm_single, @(rbuf.fb_idx), @(assets.pal_rgb)))) {
+            drop err_ln(string_concat("error: failed to write ", ppm_single));
+            exit 3i32;
+        }
+    }
+    if (wav_out.len > 0i64) {
+        if (!(raw write_wav_file(wav_out, @wav_pcm))) {
+            drop err_ln(string_concat("error: failed to write ", wav_out));
+            exit 3i32;
+        }
+    }
+    if (trace_out.len > 0i64) {
+        string:joined = raw join_balanced(@trace_lines);
+        if (!(raw write_text_file_raw(trace_out, joined))) {
+            drop err_ln(string_concat("error: failed to write ", trace_out));
+            exit 3i32;
+        }
+    }
+
+    if (bench_mode) {
+        int64:fps_x10 = ((ran_tics => int64) * 10000000i64) / elapsed_us;
+        string:msg = string_concat("NOOM_BENCH engine=nitpick tics=",
+            string_concat(int_to_string(ran_tics => int64),
+            string_concat(" final_act=", string_concat(int_to_string(state.level_num => int64),
+            string_concat(" awakened=", string_concat(int_to_string(state.awakened => int64),
+            string_concat(" complete=", string_concat(int_to_string(state.campaign_complete => int64),
+            string_concat(" secrets=", string_concat(int_to_string(state.secrets_found => int64),
+            string_concat(" journals=", string_concat(int_to_string(state.journals_read => int64),
+            string_concat(" digest=", string_concat(raw u64_to_hex16(cum_hash),
+            string_concat(" elapsed_us=", string_concat(int_to_string(elapsed_us),
+            string_concat(" fps=", string_concat(int_to_string(fps_x10 / 10i64),
+            string_concat(".", int_to_string(fps_x10 % 10i64))))))))))))))))))));
+        drop out_ln(msg);
+    }
+
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds)       { exit 84i32; },
+        (IntOverflow)       { exit 83i32; },
+        (DivByZero)         { exit 86i32; },
+        (DivOverflow)       { exit 87i32; },
+        (ShiftRange)        { exit 85i32; },
+        (LimitViolated)     { exit 81i32; },
+        (DecreasesViolated) { exit 99i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 91i32; },
+        (StackExhausted)    { exit 97i32; },
+        (MachineFault)      { exit 98i32; },
+        (Unreachable)       { exit 95i32; },
+        (WildLeak)          { exit 96i32; },
+        (DriverLeak)        { exit 94i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 9i32;
+};

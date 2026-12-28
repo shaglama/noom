@@ -1,0 +1,470 @@
+// world_maps.npk — 4-Act Non-Orthogonal Convex-Sector Portal Campaign ("The Quiet Ward — Director's Cut")
+// Part of noom v1.1 — Apache-2.0
+// Adds angular parallax Storm/Fever/Morning Skybox sectors + Secret Bookcase Niches & Clinical Journal Folios; mirrored 1-to-1 by c/src/world_maps.c.
+
+mod:world_maps;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+
+struct:MapVert = {
+    int32:x;
+    int32:y;
+};
+
+func:mv = MapVert(int32:gx, int32:gy) never fails {
+    pass MapVert{ x: gx * 65536i32, y: gy * 65536i32 };
+};
+
+func:push_sector_ring = int32(
+    List<Sector>->:sectors,
+    List<Wall>->:walls,
+    List<MapVert>->:verts,
+    List<int32>->:ring,
+    int32:fl_q16,
+    int32:cl_q16,
+    int32:tgt_q16,
+    int32:fl_tex,
+    int32:cl_tex,
+    int32:wall_tex,
+    int32:upper_tex,
+    int32:light,
+    int32:special,
+    int32:tag
+) never fails {
+    int32:first_w = (<-walls).count =>! int32;
+    int64:n = (<-ring).count;
+    int64:i = 0i64;
+    while (i < n) decreases (n - i) {
+        int64:ni = i + 1i64;
+        if (ni >= n) { ni = 0i64; }
+        MapVert:a = (<-verts)[(<-ring)[i] => int64];
+        MapVert:b = (<-verts)[(<-ring)[ni] => int64];
+        int32:len_fx = raw fx_hypot(b.x - a.x, b.y - a.y);
+        int32:usc = (raw asr64((len_fx => int64) * 32i64, 16i32)) =>! int32;
+        if (usc < 16i32) { usc = 16i32; }
+        drop list_push(walls, Wall{
+            x0: a.x,
+            y0: a.y,
+            x1: b.x,
+            y1: b.y,
+            portal_sec: -1i32,
+            tex_main: wall_tex,
+            tex_upper: upper_tex,
+            tex_mid: -1i32,
+            u_scale: usc,
+            blocks_move: 0i32
+        });
+        i = i + 1i64;
+    }
+    int32:sec_id = (<-sectors).count =>! int32;
+    drop list_push(sectors, Sector{
+        first_wall: first_w,
+        wall_count: n =>! int32,
+        floor_h: fl_q16,
+        ceil_h: cl_q16,
+        base_floor_h: fl_q16,
+        base_ceil_h: cl_q16,
+        target_h: tgt_q16,
+        floor_tex: fl_tex,
+        ceil_tex: cl_tex,
+        light: light,
+        special: special,
+        tag: tag,
+        active: 0i32,
+        timer: 0i32
+    });
+    pass sec_id;
+};
+
+func:link_reciprocal_portals = NIL(List<Sector>->:sectors, List<Wall>->:walls) never fails {
+    int64:ns = (<-sectors).count;
+    int64:s1 = 0i64;
+    while (s1 < ns) decreases (ns - s1) {
+        int32:fw1 = (<-sectors)[s1].first_wall;
+        int32:wc1 = (<-sectors)[s1].wall_count;
+        int32:k1 = 0i32;
+        while (k1 < wc1) decreases (wc1 - k1) {
+            int64:wi1 = (fw1 + k1) => int64;
+            if ((<-walls)[wi1].portal_sec < 0i32) {
+                int32:ax0 = (<-walls)[wi1].x0;
+                int32:ay0 = (<-walls)[wi1].y0;
+                int32:ax1 = (<-walls)[wi1].x1;
+                int32:ay1 = (<-walls)[wi1].y1;
+                int64:s2 = s1 + 1i64;
+                while (s2 < ns) decreases (ns - s2) {
+                    int32:fw2 = (<-sectors)[s2].first_wall;
+                    int32:wc2 = (<-sectors)[s2].wall_count;
+                    int32:k2 = 0i32;
+                    while (k2 < wc2) decreases (wc2 - k2) {
+                        int64:wi2 = (fw2 + k2) => int64;
+                        if (((<-walls)[wi2].x0 == ax1) && ((<-walls)[wi2].y0 == ay1) &&
+                            ((<-walls)[wi2].x1 == ax0) && ((<-walls)[wi2].y1 == ay0)) {
+                            (<-walls)[wi1].portal_sec = s2 =>! int32;
+                            (<-walls)[wi2].portal_sec = s1 =>! int32;
+                        }
+                        k2 = k2 + 1i32;
+                    }
+                    s2 = s2 + 1i64;
+                }
+            }
+            k1 = k1 + 1i32;
+        }
+        s1 = s1 + 1i64;
+    }
+    pass NIL;
+};
+
+func:set_portal_mid_grate = NIL(List<Sector>->:sectors, List<Wall>->:walls, int32:sec_a, int32:sec_b, int32:mid_tex, int32:blocks) never fails {
+    int64:i = 0i64;
+    int64:nw = (<-walls).count;
+    while (i < nw) decreases (nw - i) {
+        int32:p = (<-walls)[i].portal_sec;
+        if ((p == sec_b) || (p == sec_a)) {
+            int32:fa = (<-sectors)[sec_a => int64].first_wall;
+            int32:ca = (<-sectors)[sec_a => int64].wall_count;
+            int32:fb = (<-sectors)[sec_b => int64].first_wall;
+            int32:cb = (<-sectors)[sec_b => int64].wall_count;
+            int32:wi = i =>! int32;
+            bool:in_a = (wi >= fa) && (wi < (fa + ca)) && (p == sec_b);
+            bool:in_b = (wi >= fb) && (wi < (fb + cb)) && (p == sec_a);
+            if (in_a || in_b) {
+                (<-walls)[i].tex_mid = mid_tex;
+                (<-walls)[i].blocks_move = blocks;
+            }
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:ring4 = List<int32>(int32:a, int32:b, int32:c, int32:d) never fails {
+    List<int32>:r = raw list_init::<int32>(4i64);
+    drop list_push(@r, a); drop list_push(@r, b); drop list_push(@r, c); drop list_push(@r, d);
+    pass r;
+};
+
+func:ring6 = List<int32>(int32:a, int32:b, int32:c, int32:d, int32:e, int32:f) never fails {
+    List<int32>:r = raw list_init::<int32>(6i64);
+    drop list_push(@r, a); drop list_push(@r, b); drop list_push(@r, c);
+    drop list_push(@r, d); drop list_push(@r, e); drop list_push(@r, f);
+    pass r;
+};
+
+func:ring8 = List<int32>(int32:a, int32:b, int32:c, int32:d, int32:e, int32:f, int32:g, int32:h) never fails {
+    List<int32>:r = raw list_init::<int32>(8i64);
+    drop list_push(@r, a); drop list_push(@r, b); drop list_push(@r, c); drop list_push(@r, d);
+    drop list_push(@r, e); drop list_push(@r, f); drop list_push(@r, g); drop list_push(@r, h);
+    pass r;
+};
+
+func:spawn_ent = NIL(List<Entity>->:ents, int32:kind, int32:gx_num, int32:gy_num, int32:sec, int32:hp, int32:ang) never fails {
+    int32:rad = 22938i32;
+    if (kind == 4i32) { rad = 32768i32; }
+    if (kind >= 5i32) { rad = 16384i32; }
+    drop list_push(ents, Entity{
+        kind: kind,
+        state: 0i32,
+        x: gx_num * 32768i32,
+        y: gy_num * 32768i32,
+        z: 0i32,
+        vx: 0i32,
+        vy: 0i32,
+        sector: sec,
+        angle: ang & 4095i32,
+        hp: hp,
+        timer: 0i32,
+        radius: rad
+    });
+    pass NIL;
+};
+
+pub func:point_in_sector = bool(List<Sector>->:sectors, List<Wall>->:walls, int32:sec_id, int32:px, int32:py) never fails {
+    if ((sec_id < 0i32) || ((sec_id => int64) >= (<-sectors).count)) { pass false; }
+    int32:fw = (<-sectors)[sec_id => int64].first_wall;
+    int32:wc = (<-sectors)[sec_id => int64].wall_count;
+    int32:i = 0i32;
+    while (i < wc) decreases (wc - i) {
+        Wall:w = (<-walls)[(fw + i) => int64];
+        int64:ex = (w.x1 - w.x0) => int64;
+        int64:ey = (w.y1 - w.y0) => int64;
+        int64:dx = (px - w.x0) => int64;
+        int64:dy = (py - w.y0) => int64;
+        int64:cross = (ex * dy) - (ey * dx);
+        if (cross < -16777216i64) { pass false; }
+        i = i + 1i32;
+    }
+    pass true;
+};
+
+pub func:find_sector_containing = int32(List<Sector>->:sectors, List<Wall>->:walls, int32:hint_sec, int32:px, int32:py) never fails {
+    if (raw point_in_sector(sectors, walls, hint_sec, px, py)) {
+        pass hint_sec;
+    }
+    int64:i = 0i64;
+    while (i < (<-sectors).count) decreases ((<-sectors).count - i) {
+        if (raw point_in_sector(sectors, walls, i =>! int32, px, py)) {
+            pass (i =>! int32);
+        }
+        i = i + 1i64;
+    }
+    pass hint_sec;
+};
+
+pub func:load_campaign_level = NIL(EngineState->:st, int32:level_num, bool:fresh_run) never fails {
+    int32:lv = raw clamp_i32(level_num, 1i32, 4i32);
+    drop list_clear(@(st.sectors));
+    drop list_clear(@(st.walls));
+    drop list_clear(@(st.entities));
+
+    List<MapVert>:v = raw list_init::<MapVert>(32i64);
+    st.level_num = lv;
+    st.level_tic = 0i32;
+    st.lucid_flash_tics = 0i32;
+    st.delusion_spike_tics = 0i32;
+    st.awakened = 0i32;
+    st.campaign_complete = 0i32;
+    st.pending_sfx = 0i32;
+
+    if (fresh_run) {
+        st.tic = 0i32;
+        st.rng = 1313820493u32;
+        st.foes_dissolved = 0i32;
+        st.secrets_found = 0i32;
+        st.secrets_total = 2i32;
+        st.journals_read = 0i32;
+        st.automap_on = 0i32;
+        st.player.hp = 100i32;
+        st.player.lucidity = 78i32;
+        st.player.oil = 60i32;
+        st.player.weapon = 1i32;
+        st.player.bob_phase = 0i32;
+    }
+    st.player.has_key = 0i32;
+    st.player.wpn_cooldown = 0i32;
+    st.player.wpn_frame = 0i32;
+    st.player.vx = 0i32;
+    st.player.vy = 0i32;
+    st.player.hurt_tics = 0i32;
+    st.player.muzzle_light = 0i32;
+    st.player.turn_glance = 0i32;
+
+    if (lv == 1i32) {
+        // ACT I — ST. JUDE ADMISSIONS (7 convex sectors: Storm Sky window bay + Secret Apothecary Bookcase Niche!)
+        drop list_push(@v, raw mv(-3i32, -6i32)); // 0
+        drop list_push(@v, raw mv( 3i32, -6i32)); // 1
+        drop list_push(@v, raw mv( 6i32, -3i32)); // 2
+        drop list_push(@v, raw mv( 6i32,  3i32)); // 3
+        drop list_push(@v, raw mv( 3i32,  6i32)); // 4
+        drop list_push(@v, raw mv(-3i32,  6i32)); // 5
+        drop list_push(@v, raw mv(-6i32,  3i32)); // 6
+        drop list_push(@v, raw mv(-6i32, -3i32)); // 7
+        drop list_push(@v, raw mv(-9i32, -2i32)); // 8
+        drop list_push(@v, raw mv(-9i32,  2i32)); // 9
+        drop list_push(@v, raw mv(11i32, -3i32)); // 10
+        drop list_push(@v, raw mv(11i32,  3i32)); // 11
+        drop list_push(@v, raw mv(-3i32, -8i32)); // 12
+        drop list_push(@v, raw mv( 3i32, -8i32)); // 13
+        drop list_push(@v, raw mv(-5i32, -13i32)); // 14
+        drop list_push(@v, raw mv(-3i32, -18i32)); // 15
+        drop list_push(@v, raw mv( 3i32, -18i32)); // 16
+        drop list_push(@v, raw mv( 5i32, -13i32)); // 17
+        drop list_push(@v, raw mv(-3i32, -23i32)); // 18
+        drop list_push(@v, raw mv( 3i32, -23i32)); // 19
+        // Secret Bookcase Niche behind East Apothecary (20..21)
+        drop list_push(@v, raw mv(14i32, -2i32)); // 20
+        drop list_push(@v, raw mv(14i32,  2i32)); // 21
+
+        List<int32>:r0 = raw ring8(0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r0, 0i32, 229376i32, 229376i32, 4i32, 6i32, 0i32, 2i32, 24i32, 0i32, 0i32));
+
+        // West storm-window courtyard overlook with TEX_SKY_PARALLAX (99) gothic storm spires!
+        List<int32>:r1 = raw ring4(8i32, 7i32, 6i32, 9i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r1, 16384i32, 262144i32, 262144i32, 2i32, 99i32, 9i32, 2i32, 28i32, 3i32, 0i32));
+
+        List<int32>:r2 = raw ring4(2i32, 10i32, 11i32, 3i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r2, 16384i32, 196608i32, 196608i32, 4i32, 6i32, 10i32, 0i32, 22i32, 0i32, 0i32));
+
+        List<int32>:r3 = raw ring4(12i32, 13i32, 1i32, 0i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r3, 0i32, 16384i32, 212992i32, 5i32, 7i32, 7i32, 7i32, 18i32, 1i32, 1i32));
+
+        List<int32>:r4 = raw ring6(14i32, 15i32, 16i32, 17i32, 13i32, 12i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r4, 0i32, 229376i32, 229376i32, 5i32, 6i32, 1i32, 0i32, 21i32, 0i32, 0i32));
+
+        List<int32>:r5 = raw ring4(18i32, 19i32, 16i32, 15i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r5, 24576i32, 212992i32, 212992i32, 5i32, 6i32, 2i32, 2i32, 26i32, 5i32, 0i32));
+
+        // Sec 6: Secret sliding mahogany bookcase niche (SEC_SECRET_NICHE = 6, opens from 16384 -> 196608 on E / BTN_USE!)
+        List<int32>:r6 = raw ring4(10i32, 20i32, 21i32, 11i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r6, 16384i32, 16384i32, 196608i32, 4i32, 6i32, 10i32, 10i32, 27i32, 6i32, 0i32));
+
+        drop link_reciprocal_portals(@(st.sectors), @(st.walls));
+        drop set_portal_mid_grate(@(st.sectors), @(st.walls), 0i32, 1i32, 8i32, 1i32);
+
+        st.player.x = 0i32;
+        st.player.y = 4i32 * 65536i32;
+        st.player.angle = 3072i32;
+        st.player.sector = 0i32;
+
+        drop spawn_ent(@(st.entities),  1i32,  3i32,  -3i32, 0i32, 35i32, 1024i32);
+        drop spawn_ent(@(st.entities),  1i32, 16i32,   0i32, 2i32, 35i32, 2048i32);
+        drop spawn_ent(@(st.entities),  7i32, 19i32,   0i32, 2i32,  1i32,    0i32); // Brass Ward Key
+        drop spawn_ent(@(st.entities), 10i32, 25i32,   0i32, 6i32,  1i32,    0i32); // Secret Clinical Journal Page #1!
+        drop spawn_ent(@(st.entities),  6i32, -4i32,   2i32, 0i32,  1i32,    0i32);
+        drop spawn_ent(@(st.entities),  3i32,  0i32, -26i32, 4i32, 45i32, 1024i32);
+        drop spawn_ent(@(st.entities),  1i32, -4i32, -30i32, 4i32, 35i32, 1024i32);
+        drop spawn_ent(@(st.entities),  5i32,  0i32, -21i32, 4i32,  1i32,    0i32);
+
+        st.banner_id = 1i32;
+        st.banner_tics = 95i32;
+    } else {
+    if (lv == 2i32) {
+        // ACT II — THE GASLIT GALLERY (7 convex sectors: Sunken Storm Skylight + Secret Tapestry Alcove!)
+        drop list_push(@v, raw mv(-4i32, -2i32)); // 0
+        drop list_push(@v, raw mv( 4i32, -2i32)); // 1
+        drop list_push(@v, raw mv( 4i32,  5i32)); // 2
+        drop list_push(@v, raw mv(-4i32,  5i32)); // 3
+        drop list_push(@v, raw mv(-8i32, -8i32)); // 4
+        drop list_push(@v, raw mv(-4i32,-14i32)); // 5
+        drop list_push(@v, raw mv( 4i32,-14i32)); // 6
+        drop list_push(@v, raw mv( 8i32, -8i32)); // 7
+        drop list_push(@v, raw mv(-12i32,-11i32));// 8
+        drop list_push(@v, raw mv(-12i32, -4i32));// 9
+        drop list_push(@v, raw mv( 12i32,-11i32));// 10
+        drop list_push(@v, raw mv( 12i32, -4i32));// 11
+        drop list_push(@v, raw mv(-3i32,-18i32)); // 12
+        drop list_push(@v, raw mv( 3i32,-18i32)); // 13
+        drop list_push(@v, raw mv(-3i32,-24i32)); // 14
+        drop list_push(@v, raw mv( 3i32,-24i32)); // 15
+        drop list_push(@v, raw mv(15i32,-10i32)); // 16
+        drop list_push(@v, raw mv(15i32, -5i32)); // 17
+
+        List<int32>:g0 = raw ring4(0i32, 1i32, 2i32, 3i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g0, 0i32, 229376i32, 229376i32, 5i32, 6i32, 0i32, 2i32, 22i32, 0i32, 0i32));
+
+        List<int32>:g1 = raw ring6(4i32, 5i32, 6i32, 7i32, 1i32, 0i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g1, 0i32, 275251i32, 275251i32, 5i32, 6i32, 1i32, 2i32, 20i32, 0i32, 0i32));
+
+        List<int32>:g2 = raw ring4(8i32, 4i32, 0i32, 9i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g2, -49152i32, 262144i32, 262144i32, 2i32, 99i32, 9i32, 3i32, 25i32, 3i32, 0i32));
+
+        List<int32>:g3 = raw ring4(7i32, 10i32, 11i32, 1i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g3, 16384i32, 212992i32, 212992i32, 4i32, 6i32, 10i32, 0i32, 22i32, 0i32, 0i32));
+
+        List<int32>:g4 = raw ring4(12i32, 13i32, 6i32, 5i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g4, 16384i32, 262144i32, 52428i32, 4i32, 6i32, 7i32, 2i32, 24i32, 2i32, 0i32));
+
+        List<int32>:g5 = raw ring4(14i32, 15i32, 13i32, 12i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g5, 52428i32, 262144i32, 262144i32, 5i32, 6i32, 1i32, 2i32, 26i32, 5i32, 0i32));
+
+        // Sec 6: Secret Reading-Wing Niche (SEC_SECRET_NICHE = 6)
+        List<int32>:g6 = raw ring4(10i32, 16i32, 17i32, 11i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @g6, 16384i32, 16384i32, 212992i32, 4i32, 6i32, 1i32, 1i32, 27i32, 6i32, 0i32));
+
+        drop link_reciprocal_portals(@(st.sectors), @(st.walls));
+        drop set_portal_mid_grate(@(st.sectors), @(st.walls), 1i32, 2i32, 8i32, 1i32);
+
+        st.player.x = 0i32;
+        st.player.y = 3i32 * 65536i32;
+        st.player.angle = 3072i32;
+        st.player.sector = 0i32;
+
+        drop spawn_ent(@(st.entities),  2i32, -5i32, -16i32, 1i32, 55i32,  512i32);
+        drop spawn_ent(@(st.entities),  2i32,  5i32, -16i32, 1i32, 55i32, 1536i32);
+        drop spawn_ent(@(st.entities),  3i32,  0i32, -22i32, 1i32, 45i32, 1024i32);
+        drop spawn_ent(@(st.entities),  5i32,  5i32, -10i32, 1i32,  1i32,    0i32);
+        drop spawn_ent(@(st.entities),  6i32, 16i32, -14i32, 3i32,  1i32,    0i32);
+        drop spawn_ent(@(st.entities), 10i32, 27i32, -15i32, 6i32,  1i32,    0i32); // Secret Clinical Journal Page #2!
+
+        st.banner_id = 2i32;
+        st.banner_tics = 95i32;
+    } else {
+    if (lv == 3i32) {
+        // ACT III — THE CLOCKWORK PANOPTICON (Open Ocular Fever-Sky Dome + Breathing Ceilings + Panopticon Warden)
+        drop list_push(@v, raw mv(-4i32, -1i32)); // 0
+        drop list_push(@v, raw mv( 4i32, -1i32)); // 1
+        drop list_push(@v, raw mv( 4i32,  5i32)); // 2
+        drop list_push(@v, raw mv(-4i32,  5i32)); // 3
+        drop list_push(@v, raw mv(-9i32, -8i32)); // 4
+        drop list_push(@v, raw mv(-4i32,-16i32)); // 5
+        drop list_push(@v, raw mv( 4i32,-16i32)); // 6
+        drop list_push(@v, raw mv( 9i32, -8i32)); // 7
+        drop list_push(@v, raw mv(-3i32,-21i32)); // 8
+        drop list_push(@v, raw mv( 3i32,-21i32)); // 9
+
+        List<int32>:p0 = raw ring4(0i32, 1i32, 2i32, 3i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @p0, 0i32, 245760i32, 245760i32, 14i32, 14i32, 15i32, 15i32, 21i32, 4i32, 0i32));
+
+        // Central Panopticon Rotunda opens upward into the swirling Clockwork Fever Skybox (`ceil_tex = 99`)!
+        List<int32>:p1 = raw ring6(4i32, 5i32, 6i32, 7i32, 1i32, 0i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @p1, 0i32, 311296i32, 311296i32, 14i32, 99i32, 13i32, 15i32, 24i32, 4i32, 1i32));
+
+        List<int32>:p2 = raw ring4(8i32, 9i32, 6i32, 5i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @p2, 16384i32, 245760i32, 245760i32, 14i32, 6i32, 11i32, 15i32, 28i32, 5i32, 0i32));
+
+        drop link_reciprocal_portals(@(st.sectors), @(st.walls));
+
+        st.player.x = 0i32;
+        st.player.y = 3i32 * 65536i32;
+        st.player.angle = 3072i32;
+        st.player.sector = 0i32;
+        st.delusion_spike_tics = 9999i32;
+
+        drop spawn_ent(@(st.entities), 4i32,  0i32, -17i32, 1i32, 110i32, 1024i32);
+        drop spawn_ent(@(st.entities), 3i32, -9i32, -14i32, 1i32,  40i32,  512i32);
+        drop spawn_ent(@(st.entities), 2i32,  9i32, -14i32, 1i32,  45i32, 1536i32);
+        drop spawn_ent(@(st.entities), 6i32,  0i32,   3i32, 0i32,   1i32,    0i32);
+
+        st.banner_id = 3i32;
+        st.banner_tics = 95i32;
+    } else {
+        // ACT IV — THE MORNING CONSERVATORY (Open Sunlit Morning Sky Dome — Everything Was Furniture & Shadows)
+        st.awakened = 1i32;
+        st.player.lucidity = 100i32;
+        st.player.hp = 100i32;
+        st.player.weapon = 3i32;
+
+        drop list_push(@v, raw mv(-4i32, -6i32)); // 0
+        drop list_push(@v, raw mv( 4i32, -6i32)); // 1
+        drop list_push(@v, raw mv( 7i32, -3i32)); // 2
+        drop list_push(@v, raw mv( 7i32,  3i32)); // 3
+        drop list_push(@v, raw mv( 4i32,  6i32)); // 4
+        drop list_push(@v, raw mv(-4i32,  6i32)); // 5
+        drop list_push(@v, raw mv(-7i32,  3i32)); // 6
+        drop list_push(@v, raw mv(-7i32, -3i32)); // 7
+        drop list_push(@v, raw mv(-4i32,-12i32)); // 8
+        drop list_push(@v, raw mv( 4i32,-12i32)); // 9
+
+        List<int32>:c0 = raw ring8(0i32, 1i32, 2i32, 3i32, 4i32, 5i32, 6i32, 7i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @c0, 0i32, 262144i32, 262144i32, 4i32, 99i32, 11i32, 11i32, 30i32, 0i32, 0i32));
+
+        List<int32>:c1 = raw ring4(8i32, 9i32, 1i32, 0i32);
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @c1, 0i32, 262144i32, 262144i32, 5i32, 99i32, 12i32, 11i32, 31i32, 5i32, 0i32));
+
+        drop link_reciprocal_portals(@(st.sectors), @(st.walls));
+
+        st.player.x = 0i32;
+        st.player.y = 4i32 * 65536i32;
+        st.player.angle = 3072i32;
+        st.player.sector = 0i32;
+
+        drop spawn_ent(@(st.entities), 1i32, -5i32, -2i32, 0i32, 50i32, 0i32); // -> Victorian Coat Rack
+        drop spawn_ent(@(st.entities), 2i32,  5i32, -2i32, 0i32, 50i32, 0i32); // -> Grandfather Clock
+        drop spawn_ent(@(st.entities), 3i32, -3i32, -8i32, 0i32, 50i32, 0i32); // -> Draped Cheval Mirror
+        drop spawn_ent(@(st.entities), 4i32,  3i32, -8i32, 0i32, 50i32, 0i32); // -> Empty Wingback Chair
+
+        st.banner_id = 4i32;
+        st.banner_tics = 180i32;
+    }}}
+
+    int32:fl0 = st.sectors[st.player.sector => int64].floor_h;
+    st.player.z = fl0;
+    st.player.eye_z = fl0 + 42598i32;
+    int64:ei = 0i64;
+    while (ei < st.entities.count) decreases (st.entities.count - ei) {
+        int32:es = st.entities[ei].sector;
+        st.entities[ei].z = st.sectors[es => int64].floor_h;
+        ei = ei + 1i64;
+    }
+    pass NIL;
+};

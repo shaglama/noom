@@ -1,0 +1,131 @@
+// demo_lump.npk — 720-Tic Deterministic Director's Cut Benchmark Replay Tour ("The Quiet Ward")
+// Part of noom v1.1 — Apache-2.0
+// Exercises Title Screen, Act I (Brass Key + Secret Bookcase Niche + Clinical Journal Folio + Automap + Lucid Flash),
+// Clinical Intermission Ledgers, Act II (Gaslit Gallery + Brass Lift), Act III (Clockwork Fever Sky + Warden Boss),
+// Act IV (Sunlit Morning Conservatory Sky + All 4 Furniture Props + Wooden Cane), and Discharge Epilogue!
+// Mirrored 1-to-1 by c/src/demo_lump.c.
+
+mod:demo_lump;
+
+use "./world_types.npk".*;
+
+pub func:DEMO_TOTAL_TICS = int32() never fails { pass 720i32; };
+
+pub func:demo_cmd_for_tic = InputCmd(int32:t) never fails {
+    int32:fwd = 0i32;
+    int32:strf = 0i32;
+    int32:turn = 0i32;
+    uint32:btns = 0u32;
+    int32:wreq = -1i32;
+
+    // Segment 0 (tics 0..19): Title Screen orbiting 3D Rotunda preview -> press BTN_START at tic 19
+    if (t < 20i32) {
+        if (t == 19i32) {
+            btns = 32u32; // BTN_START
+        }
+    } else {
+    // Segment 1 (tics 20..289): Act I — St. Jude Admissions + Secret Niche + Ward I Clinical Intermission Ledger
+    if (t < 290i32) {
+        int32:lt = t - 20i32;
+        if (lt < 15i32) {
+            fwd = 124i32;
+            btns = 16u32;
+            turn = -14i32;
+        } else {
+        if (lt < 35i32) {
+            turn = 61i32;
+            if (lt == 22i32) { btns = 1u32; }
+        } else {
+        if (lt == 35i32) {
+            turn = 14i32; // exact East (angle = 0)
+        } else {
+        if (lt < 93i32) {
+            fwd = 128i32;
+            btns = 16u32;
+            if (lt == 40i32) { wreq = 2i32; }
+            if ((lt == 44i32) || (lt == 62i32)) { btns = btns | 1u32; }
+            if ((lt >= 66i32) && (lt <= 76i32)) { btns = btns | 2u32; }
+        } else {
+        if (lt < 125i32) {
+            turn = 64i32; // 180 deg to West (angle = 2048)
+        } else {
+        if (lt < 169i32) {
+            fwd = 128i32;
+            btns = 16u32;
+        } else {
+        if (lt < 185i32) {
+            turn = 64i32; // 90 deg right to North (angle = 3072)
+            if (lt == 172i32) { btns = 8u32; } // open Blueprint Automap for frame_0198!
+        } else {
+        if (t < 273i32) {
+            fwd = 128i32;
+            btns = 16u32;
+            if ((t >= 238i32) && (t <= 242i32)) { fwd = 40i32; }
+            if (lt == 188i32) { btns = btns | 8u32; }
+            if ((lt >= 196i32) && (lt <= 208i32)) { btns = btns | 2u32; }
+            if (t == 256i32) { wreq = 1i32; }
+        } else {
+            if (t == 289i32) { btns = 32u32; } // advance from Ward I Clinical Case Ledger
+        }}}}}}}}
+    } else {
+    // Segment 2 (tics 290..394): Act II — The Gaslit Gallery + Ward II Intermission Ledger
+    if (t < 395i32) {
+        int32:gt = t - 290i32;
+        if (t < 386i32) {
+            fwd = 128i32;
+            btns = 16u32;
+            if ((gt >= 22i32) && (gt <= 26i32)) {
+                fwd = 48i32; // frame_0316 captures twin animated Sentinels + Lantern dynamic halo!
+            }
+            if ((gt == 20i32) || (gt == 25i32) || (gt == 38i32)) {
+                btns = btns | 1u32;
+            }
+            if ((gt >= 56i32) && (gt < 72i32)) {
+                btns = btns | 2u32; // activate & ride Brass Lift Dais while keeping sprint!
+            }
+        } else {
+            if (t == 394i32) { btns = 32u32; } // advance from Ward II Intermission Ledger into Act III
+        }
+    } else {
+    // Segment 3 (tics 395..494): Act III — The Clockwork Panopticon (Fever Skybox + Warden Boss)
+    if (t < 495i32) {
+        int32:pt = t - 395i32;
+        if (pt == 4i32) { wreq = 3i32; }
+        if (pt < 24i32) {
+            fwd = 55i32; // frame_0416 captures Fever Skybox + Warden Boss + Silver Cane flash!
+            if (pt == 20i32) { btns = 1u32; }
+        } else {
+            fwd = 20i32;
+            if ((pt == 40i32) || (pt == 60i32) || (pt == 80i32)) {
+                btns = 1u32;
+            }
+        }
+    } else {
+        // Segment 4 (tics 495..719): Act IV — The Morning Conservatory & Sunlit Discharge Epilogue
+        int32:at = t - 495i32;
+        if (at < 14i32) {
+            fwd = 45i32;
+        } else {
+        if (at < 44i32) {
+            turn = -6i32;
+        } else {
+        if (at < 104i32) {
+            turn = 6i32;
+            if ((at == 75i32) || (at == 84i32)) { btns = 1u32; } // tap Wooden Cane right before frame_0580!
+        } else {
+        if (at < 134i32) {
+            turn = -6i32;
+        } else {
+            fwd = 122i32;
+            btns = 16u32;
+        }}}}
+    }}}}
+
+    pass InputCmd{
+        fwd: fwd,
+        strafe: strf,
+        turn: turn,
+        buttons: btns,
+        weapon_req: wreq
+    };
+};

@@ -1,0 +1,1068 @@
+// render_25d.npk — 320x200 2.5D Convex-Portal, Parallax Skybox, Dynamic Halo, Animated Sprite & Victorian UI Rasterizer
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// Zero floating point; mirrored 1-to-1 by c/src/render_25d.c.
+
+mod:render_25d;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+use "./assets_proc.npk".*;
+use "./sim_game.npk".*;
+
+struct:PortalSlice = {
+    int32:sec_id;
+    int32:x0;
+    int32:x1;
+    int32:depth;
+};
+
+struct:MidGrateCol = {
+    int32:x;
+    int32:y_top;
+    int32:y_bot;
+    int32:ceil_y;
+    int32:floor_y;
+    int32:z;
+    int32:tex_id;
+    int32:tex_u;
+    int32:shade;
+};
+
+pub struct:RenderBuffers = {
+    List<uint8>:fb_idx;       // 320 * 200 = 64,000 B (8-bit indexed framebuffer)
+    List<int32>:ytop;         // 320 vertical top clip rows
+    List<int32>:ybot;         // 320 vertical bottom clip rows
+    List<int32>:zbuf;         // 320 column opaque wall depth (Q16.16)
+    List<PortalSlice>:pqueue; // iterative portal frustum queue
+    List<MidGrateCol>:mids;   // deferred translucent iron-bar / window columns
+};
+
+pub func:init_render_buffers = RenderBuffers() never fails {
+    List<uint8>:fb = raw list_init::<uint8>(64000i64);
+    int32:i = 0i32;
+    while (i < 64000i32) decreases (64000i32 - i) {
+        drop list_push(@fb, 1u8);
+        i = i + 1i32;
+    }
+    List<int32>:yt = raw list_init::<int32>(320i64);
+    List<int32>:yb = raw list_init::<int32>(320i64);
+    List<int32>:zb = raw list_init::<int32>(320i64);
+    int32:x = 0i32;
+    while (x < 320i32) decreases (320i32 - x) {
+        drop list_push(@yt, 0i32);
+        drop list_push(@yb, 159i32);
+        drop list_push(@zb, 2147483647i32);
+        x = x + 1i32;
+    }
+    pass RenderBuffers{
+        fb_idx: move(fb),
+        ytop: move(yt),
+        ybot: move(yb),
+        zbuf: move(zb),
+        pqueue: raw list_init::<PortalSlice>(96i64),
+        mids: raw list_init::<MidGrateCol>(640i64)
+    };
+};
+
+func:shade_for_depth = int32(int32:sec_light, int32:z_q16, int32:wall_bias, int32:muzzle_light) never fails {
+    int32:mboost = 0i32;
+    if (muzzle_light > 0i32) {
+        int32:atten = z_q16 / 49152i32;
+        if (atten < muzzle_light) {
+            mboost = muzzle_light - atten;
+        }
+    }
+    int32:eff_light = raw clamp_i32(sec_light + mboost, 0i32, 31i32);
+    int32:base_dark = 31i32 - eff_light;
+    int32:dist_dark = z_q16 / 36044i32;
+    pass (raw clamp_i32(base_dark + dist_dark + wall_bias, 0i32, 31i32));
+};
+
+// Angular parallax skybox caster for storm spires (Acts I-II), clockwork fever vortex (Act III), and morning sun (Act IV).
+func:draw_sky_column = NIL(
+    List<uint8>->:fb,
+    EngineState->:st,
+    int32:x,
+    int32:y0,
+    int32:y1
+) never fails {
+    if (y0 > y1) { pass NIL; }
+    int32:ang_col = ((<-st).player.angle + (((x - 160i32) * 1024i32) / 320i32)) & 4095i32;
+    int32:sky_u = ang_col >> 2i32;
+
+    if ((<-st).awakened != 0i32) {
+        int32:ad = ((ang_col - 3072i32 + 2048i32) & 4095i32) - 2048i32;
+        int32:sdx = (raw abs_i32(ad)) / 5i32;
+        int32:tree_h = 62i32 - (((sky_u * 13i32) & 15i32) / 3i32) - ((((sky_u + 19i32) * 7i32) & 15i32) / 4i32);
+        int32:y = y0;
+        while (y <= y1) decreases (y1 + 1i32 - y) {
+            uint8:px = 182u8;
+            int32:sdy = raw abs_i32(y - 24i32);
+            int32:sr2 = (sdx * sdx) + (sdy * sdy);
+            if (y >= tree_h) {
+                px = (198i32 + ((y + sky_u) & 5i32)) =>! uint8;
+            } else {
+                if (sr2 <= 36i32) {
+                    px = 159u8;
+                } else {
+                    if (sr2 <= 144i32) {
+                        px = 126u8;
+                    } else {
+                        int32:grad = 180i32 + (y / 8i32);
+                        if (y >= 46i32) {
+                            grad = 151i32 + ((y - 46i32) / 6i32);
+                        }
+                        int32:cld = (sky_u + ((<-st).tic / 3i32) + (y * 3i32)) & 63i32;
+                        if ((y >= 12i32) && (y < 44i32) && (cld < 14i32)) {
+                            grad = 157i32;
+                        }
+                        px = grad =>! uint8;
+                    }
+                }
+            }
+            (<-fb)[((y * 320i32) + x) => int64] = px;
+            y = y + 1i32;
+        }
+        pass NIL;
+    }
+
+    if (raw is_delusion_active(st)) {
+        int32:ad2 = ((ang_col - 3072i32 + 2048i32) & 4095i32) - 2048i32;
+        int32:odx = (raw abs_i32(ad2)) / 5i32;
+        int32:tooth = (sky_u + ((<-st).tic / 2i32)) & 15i32;
+        int32:gear_y = 60i32;
+        if (tooth < 7i32) { gear_y = 52i32; }
+        int32:y2 = y0;
+        while (y2 <= y1) decreases (y1 + 1i32 - y2) {
+            uint8:px2 = 230u8;
+            int32:ody = raw abs_i32(y2 - 24i32);
+            int32:or2 = (odx * odx) + (ody * ody);
+            if (y2 >= gear_y) {
+                px2 = (102i32 + ((sky_u + y2) & 7i32)) =>! uint8;
+            } else {
+                if (or2 <= 16i32) {
+                    px2 = 226u8;
+                } else {
+                    if (or2 <= 81i32) {
+                        px2 = 124u8;
+                    } else {
+                        if (or2 <= 144i32) {
+                            px2 = 250u8;
+                        } else {
+                            int32:sw = ((sky_u * 2i32) + (y2 * 3i32) + ((<-st).tic * 2i32)) & 31i32;
+                            px2 = (228i32 + (sw / 2i32)) =>! uint8;
+                        }
+                    }
+                }
+            }
+            (<-fb)[((y2 * 320i32) + x) => int64] = px2;
+            y2 = y2 + 1i32;
+        }
+        pass NIL;
+    }
+
+    int32:sp_mod = sky_u & 63i32;
+    int32:spire_y = 64i32 - ((raw abs_i32(32i32 - sp_mod)) / 2i32);
+    if ((sp_mod >= 28i32) && (sp_mod <= 36i32)) {
+        spire_y = 34i32 + ((raw abs_i32(32i32 - sp_mod)) * 2i32);
+    }
+    int32:y3 = y0;
+    while (y3 <= y1) decreases (y1 + 1i32 - y3) {
+        uint8:px3 = 163u8;
+        if (y3 >= spire_y) {
+            px3 = 5u8;
+            if ((sp_mod == 32i32) && ((y3 == 48i32) || (y3 == 49i32))) {
+                px3 = 122u8;
+            }
+        } else {
+            if ((<-st).lucid_flash_tics > 0i32) {
+                px3 = (182i32 + ((y3 / 8i32) & 7i32)) =>! uint8;
+            } else {
+                px3 = (162i32 + (y3 / 10i32)) =>! uint8;
+                int32:rain = ((sky_u * 3i32) + (1024i32 - (y3 * 2i32)) + (4096i32 - (((<-st).tic * 5i32) & 1023i32))) & 31i32;
+                if (rain == 0i32) {
+                    px3 = 178u8;
+                }
+            }
+        }
+        (<-fb)[((y3 * 320i32) + x) => int64] = px3;
+        y3 = y3 + 1i32;
+    }
+    pass NIL;
+};
+
+func:draw_tex_column = NIL(
+    List<uint8>->:fb,
+    AssetBank->:ab,
+    int32:cmap_id,
+    int32:x,
+    int32:draw_y0,
+    int32:draw_y1,
+    int32:proj_y0,
+    int32:proj_y1,
+    int32:tex_id,
+    int32:tex_u,
+    int32:v_span_texels,
+    int32:shade,
+    bool:skip_zero
+) never fails {
+    if (draw_y0 > draw_y1) { pass NIL; }
+    int32:span_h = proj_y1 - proj_y0;
+    if (span_h < 1i32) { span_h = 1i32; }
+    int32:u = tex_u & 63i32;
+    int32:tbase = (tex_id & 15i32) * 4096i32;
+    int32:v_step_q16 = ((v_span_texels * 65536i32) / span_h);
+    int32:v_pos_q16 = (draw_y0 - proj_y0) * v_step_q16;
+
+    int32:cm_base = (((cmap_id & 3i32) * 32i32) + (raw clamp_i32(shade, 0i32, 31i32))) * 256i32;
+    int32:y = draw_y0;
+    while (y <= draw_y1) decreases (draw_y1 + 1i32 - y) {
+        int32:tv = ((raw asr64(v_pos_q16 => int64, 16i32)) =>! int32) & 63i32;
+        uint8:raw_px = (<-ab).textures[(tbase + (tv * 64i32) + u) => int64];
+        if ((!skip_zero) || (raw_px != 0u8)) {
+            uint8:lit = (<-ab).cmaps[(cm_base + (raw_px => int32)) => int64];
+            (<-fb)[((y * 320i32) + x) => int64] = lit;
+        }
+        v_pos_q16 = v_pos_q16 + v_step_q16;
+        y = y + 1i32;
+    }
+    pass NIL;
+};
+
+func:draw_flat_column = NIL(
+    List<uint8>->:fb,
+    AssetBank->:ab,
+    int32:cmap_id,
+    int32:x,
+    int32:y0,
+    int32:y1,
+    int32:plane_dz_q16,
+    int32:cam_x,
+    int32:cam_y,
+    int32:cos_a,
+    int32:sin_a,
+    int32:tex_id,
+    int32:sec_light,
+    int32:muzzle_light
+) never fails {
+    if (y0 > y1) { pass NIL; }
+    int32:abs_dz = raw abs_i32(plane_dz_q16);
+    if (abs_dz < 1024i32) { abs_dz = 1024i32; }
+    int32:dx_scr = x - 160i32;
+    int32:ray_wx = cos_a + (((0i32 - sin_a) * dx_scr) / 160i32);
+    int32:ray_wy = sin_a + ((cos_a * dx_scr) / 160i32);
+    int32:tbase = (tex_id & 15i32) * 4096i32;
+    int32:cm_mode_off = (cmap_id & 3i32) * 8192i32;
+
+    int32:y = y0;
+    while (y <= y1) decreases (y1 + 1i32 - y) {
+        int32:dy_scr = raw abs_i32(y - 80i32);
+        if (dy_scr < 1i32) { dy_scr = 1i32; }
+        int32:dist_q16 = raw clamp_i64_to_i32(((abs_dz => int64) * 160i64) / (dy_scr => int64));
+        int32:wx = cam_x + (raw fx_mul(dist_q16, ray_wx));
+        int32:wy = cam_y + (raw fx_mul(dist_q16, ray_wy));
+        int32:tu = ((raw asr64(wx => int64, 11i32)) =>! int32) & 63i32;
+        int32:tv = ((raw asr64(wy => int64, 11i32)) =>! int32) & 63i32;
+        uint8:raw_px = (<-ab).textures[(tbase + (tv * 64i32) + tu) => int64];
+        int32:sh = raw shade_for_depth(sec_light, dist_q16, 0i32, muzzle_light);
+        uint8:lit = (<-ab).cmaps[(cm_mode_off + (sh * 256i32) + (raw_px => int32)) => int64];
+        (<-fb)[((y * 320i32) + x) => int64] = lit;
+        y = y + 1i32;
+    }
+    pass NIL;
+};
+
+func:draw_text_8x8 = NIL(List<uint8>->:fb, AssetBank->:ab, int32:x0, int32:y0, string:s, uint8:fg, int32:shadow_col) never fails {
+    fixed uint8[]:sb = string_bytes(s);
+    int64:i = 0i64;
+    while (i < sb.len) decreases (sb.len - i) {
+        int32:ch = sb[i] => int32;
+        if ((ch >= 32i32) && (ch <= 127i32)) {
+            int32:goff = (ch - 32i32) * 8i32;
+            int32:ry = 0i32;
+            while (ry < 8i32) decreases (8i32 - ry) {
+                uint8:bits = (<-ab).font8x8[(goff + ry) => int64];
+                int32:rx = 0i32;
+                while (rx < 8i32) decreases (8i32 - rx) {
+                    uint32:mask = 128u32 >> (rx =>! uint32);
+                    if (((bits => uint32) & mask) != 0u32) {
+                        int32:px = x0 + ((i =>! int32) * 8i32) + rx;
+                        int32:py = y0 + ry;
+                        if ((shadow_col >= 0i32) && ((px + 1i32) < 320i32) && ((py + 1i32) < 200i32) && (px >= 0i32) && (py >= 0i32)) {
+                            (<-fb)[(((py + 1i32) * 320i32) + (px + 1i32)) => int64] = shadow_col =>! uint8;
+                        }
+                        if ((px >= 0i32) && (px < 320i32) && (py >= 0i32) && (py < 200i32)) {
+                            (<-fb)[((py * 320i32) + px) => int64] = fg;
+                        }
+                    }
+                    rx = rx + 1i32;
+                }
+                ry = ry + 1i32;
+            }
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:draw_text_2x = NIL(List<uint8>->:fb, AssetBank->:ab, int32:x0, int32:y0, string:s, uint8:fg, int32:shadow_col) never fails {
+    fixed uint8[]:sb = string_bytes(s);
+    int64:i = 0i64;
+    while (i < sb.len) decreases (sb.len - i) {
+        int32:ch = sb[i] => int32;
+        if ((ch >= 32i32) && (ch <= 127i32)) {
+            int32:goff = (ch - 32i32) * 8i32;
+            int32:ry = 0i32;
+            while (ry < 8i32) decreases (8i32 - ry) {
+                uint8:bits = (<-ab).font8x8[(goff + ry) => int64];
+                int32:rx = 0i32;
+                while (rx < 8i32) decreases (8i32 - rx) {
+                    uint32:mask = 128u32 >> (rx =>! uint32);
+                    if (((bits => uint32) & mask) != 0u32) {
+                        int32:px = x0 + ((i =>! int32) * 16i32) + (rx * 2i32);
+                        int32:py = y0 + (ry * 2i32);
+                        if (shadow_col >= 0i32) {
+                            drop fill_rect(fb, px + 2i32, py + 2i32, 2i32, 2i32, shadow_col =>! uint8);
+                        }
+                        drop fill_rect(fb, px, py, 2i32, 2i32, fg);
+                    }
+                    rx = rx + 1i32;
+                }
+                ry = ry + 1i32;
+            }
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:fmt_int3 = string(int32:v) never fails {
+    int32:c = raw clamp_i32(v, 0i32, 999i32);
+    fixed string[10]:D = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    int32:d2 = c / 100i32;
+    int32:d1 = (c / 10i32) % 10i32;
+    int32:d0 = c % 10i32;
+    string:s2 = " ";
+    if (c >= 100i32) { s2 = string_concat(D[d2 => int64], ""); }
+    string:s1 = " ";
+    if (c >= 10i32)  { s1 = string_concat(D[d1 => int64], ""); }
+    pass string_concat(s2, string_concat(s1, D[d0 => int64]));
+};
+
+func:fill_rect = NIL(List<uint8>->:fb, int32:x0, int32:y0, int32:w, int32:h, uint8:col) never fails {
+    int32:y = raw max_i32(0i32, y0);
+    int32:y_end = raw min_i32(200i32, y0 + h);
+    int32:x_beg = raw max_i32(0i32, x0);
+    int32:x_end = raw min_i32(320i32, x0 + w);
+    while (y < y_end) decreases (y_end - y) {
+        int32:x = x_beg;
+        while (x < x_end) decreases (x_end - x) {
+            (<-fb)[((y * 320i32) + x) => int64] = col;
+            x = x + 1i32;
+        }
+        y = y + 1i32;
+    }
+    pass NIL;
+};
+
+func:draw_brass_frame = NIL(List<uint8>->:fb, int32:x0, int32:y0, int32:w, int32:h, uint8:bg, uint8:outer_c, uint8:inner_c) never fails {
+    drop fill_rect(fb, x0, y0, w, h, bg);
+    drop fill_rect(fb, x0, y0, w, 2i32, outer_c);
+    drop fill_rect(fb, x0, y0 + h - 2i32, w, 2i32, outer_c);
+    drop fill_rect(fb, x0, y0, 2i32, h, outer_c);
+    drop fill_rect(fb, x0 + w - 2i32, y0, 2i32, h, outer_c);
+    drop fill_rect(fb, x0 + 4i32, y0 + 4i32, w - 8i32, 1i32, inner_c);
+    drop fill_rect(fb, x0 + 4i32, y0 + h - 5i32, w - 8i32, 1i32, inner_c);
+    drop fill_rect(fb, x0 + 4i32, y0 + 4i32, 1i32, h - 8i32, inner_c);
+    drop fill_rect(fb, x0 + w - 5i32, y0 + 4i32, 1i32, h - 8i32, inner_c);
+    // Corner brass rivets
+    drop fill_rect(fb, x0 + 2i32, y0 + 2i32, 2i32, 2i32, 126u8);
+    drop fill_rect(fb, x0 + w - 4i32, y0 + 2i32, 2i32, 2i32, 126u8);
+    drop fill_rect(fb, x0 + 2i32, y0 + h - 4i32, 2i32, 2i32, 126u8);
+    drop fill_rect(fb, x0 + w - 4i32, y0 + h - 4i32, 2i32, 2i32, 126u8);
+    pass NIL;
+};
+
+func:draw_viewmodel = NIL(List<uint8>->:fb, EngineState->:st, TrigTable->:trig) never fails {
+    int32:bob_x = (raw fx_mul(raw trig_cos(trig, st.player.bob_phase), 393216i32)) / 65536i32;
+    int32:bob_y = raw abs_i32((raw fx_mul(raw trig_sin(trig, st.player.bob_phase), 262144i32)) / 65536i32);
+    int32:rec_y = st.player.wpn_frame * 2i32;
+    int32:bx = 160i32 + bob_x;
+    int32:by = 160i32 + bob_y - (rec_y / 2i32);
+    int32:w = st.player.weapon;
+
+    if (w == 0i32) {
+        int32:sx = bx + 26i32 - (st.player.wpn_frame * 3i32);
+        int32:sy = by - 54i32 + rec_y;
+        int32:r = 0i32;
+        while (r < 48i32) decreases (48i32 - r) {
+            int32:half = (r / 4i32) + 1i32;
+            if (r > 34i32) { half = 5i32; }
+            uint8:c = 186u8;
+            if (r > 34i32) { c = 72u8; }
+            else { if ((r & 3i32) == 0i32) { c = 156u8; } }
+            drop fill_rect(fb, sx - half + (r / 5i32), sy + r, half * 2i32, 1i32, c);
+            r = r + 1i32;
+        }
+    } else {
+    if (w == 1i32) {
+        int32:lx = bx + 34i32;
+        int32:ly = by - 56i32 + (rec_y / 2i32);
+        drop fill_rect(fb, lx - 10i32, ly, 20i32, 5i32, 110u8);
+        drop fill_rect(fb, lx - 12i32, ly + 5i32, 24i32, 26i32, 174u8);
+        uint8:flame_c = 125u8;
+        if (st.player.wpn_frame > 4i32) { flame_c = 158u8; }
+        drop fill_rect(fb, lx - 6i32, ly + 10i32, 12i32, 16i32, flame_c);
+        drop fill_rect(fb, lx - 13i32, ly + 5i32, 2i32, 26i32, 104u8);
+        drop fill_rect(fb, lx + 11i32, ly + 5i32, 2i32, 26i32, 104u8);
+        drop fill_rect(fb, lx - 14i32, ly + 31i32, 28i32, 18i32, 108u8);
+    } else {
+    if (w == 2i32) {
+        int32:fx0 = bx + 18i32;
+        int32:fy0 = by - 58i32 + (rec_y / 2i32);
+        int32:vib = 0i32;
+        if (st.player.wpn_frame > 0i32) { vib = ((st.tic & 1i32) * 2i32) - 1i32; }
+        drop fill_rect(fb, fx0 - 10i32 + vib, fy0, 4i32, 30i32, 118u8);
+        drop fill_rect(fb, fx0 + 6i32 - vib, fy0, 4i32, 30i32, 118u8);
+        drop fill_rect(fb, fx0 - 10i32, fy0 + 28i32, 20i32, 5i32, 112u8);
+        drop fill_rect(fb, fx0 - 3i32, fy0 + 33i32, 6i32, 24i32, 46u8);
+        if (st.player.wpn_frame > 3i32) {
+            drop fill_rect(fb, fx0 - 16i32, fy0 + 6i32, 32i32, 2i32, 250u8);
+        }
+    } else {
+        int32:cx0 = bx + 10i32;
+        int32:cy0 = by - 50i32 + rec_y;
+        if (st.awakened != 0i32) {
+            drop fill_rect(fb, cx0 - 8i32, cy0, 14i32, 5i32, 48u8);
+            drop fill_rect(fb, cx0 - 10i32, cy0 + 4i32, 5i32, 10i32, 44u8);
+            drop fill_rect(fb, cx0 + 2i32, cy0 + 4i32, 6i32, 48i32, 50u8);
+        } else {
+            if (st.player.wpn_frame > 6i32) {
+                drop fill_rect(fb, cx0 - 8i32, cy0 - 10i32, 18i32, 12i32, 126u8);
+            }
+            drop fill_rect(fb, cx0 - 2i32, cy0, 8i32, 12i32, 152u8);
+            drop fill_rect(fb, cx0 - 3i32, cy0 + 12i32, 10i32, 40i32, 20u8);
+            drop fill_rect(fb, cx0 - 3i32, cy0 + 22i32, 10i32, 3i32, 114u8);
+        }
+    }}}
+    pass NIL;
+};
+
+// Draws the 2D Gothic Blueprint Automap overlay (highlighting Secret Niches in violet/gold!).
+func:draw_automap = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st, TrigTable->:trig) never fails {
+    drop draw_brass_frame(fb, 10i32, 10i32, 136i32, 136i32, 4u8, 112u8, 98u8);
+
+    int64:si = 0i64;
+    while (si < st.sectors.count) decreases (st.sectors.count - si) {
+        Sector:sec = st.sectors[si];
+        int32:k = 0i32;
+        while (k < sec.wall_count) decreases (sec.wall_count - k) {
+            Wall:w = st.walls[(sec.first_wall + k) => int64];
+            int32:x0 = 78i32 + ((w.x0 - st.player.x) / 24576i32);
+            int32:y0 = 78i32 + ((w.y0 - st.player.y) / 24576i32);
+            int32:x1 = 78i32 + ((w.x1 - st.player.x) / 24576i32);
+            int32:y1 = 78i32 + ((w.y1 - st.player.y) / 24576i32);
+            uint8:col = 114u8;
+            if (w.portal_sec >= 0i32) { col = 46u8; }
+            if (sec.special == 6i32) {
+                if (sec.active > 0i32) { col = 126u8; }
+                else                   { col = 246u8; }
+            } else {
+                if ((w.portal_sec >= 0i32) && (st.sectors[w.portal_sec => int64].special == 6i32)) {
+                    if (st.sectors[w.portal_sec => int64].active > 0i32) { col = 126u8; }
+                    else                                                 { col = 246u8; }
+                }
+            }
+            int32:steps = raw max_i32(raw abs_i32(x1 - x0), raw abs_i32(y1 - y0));
+            if (steps > 160i32) { steps = 160i32; }
+            if (steps < 1i32)   { steps = 1i32; }
+            int32:s = 0i32;
+            while (s <= steps) decreases (steps + 1i32 - s) {
+                int32:px = x0 + (((x1 - x0) * s) / steps);
+                int32:py = y0 + (((y1 - y0) * s) / steps);
+                if ((px >= 15i32) && (px <= 140i32) && (py >= 15i32) && (py <= 140i32)) {
+                    (<-fb)[((py * 320i32) + px) => int64] = col;
+                }
+                s = s + 1i32;
+            }
+            k = k + 1i32;
+        }
+        si = si + 1i64;
+    }
+    drop fill_rect(fb, 77i32, 77i32, 3i32, 3i32, 218u8);
+    int32:nx = 78i32 + ((raw trig_cos(trig, st.player.angle)) / 10922i32);
+    int32:ny = 78i32 + ((raw trig_sin(trig, st.player.angle)) / 10922i32);
+    drop fill_rect(fb, nx, ny, 2i32, 2i32, 156u8);
+    drop draw_text_8x8(fb, ab, 18i32, 134i32, string_concat("SEC:", string_concat(raw fmt_int3(st.secrets_found), "/2")), 122u8, 1i32);
+    pass NIL;
+};
+
+func:banner_string = string(int32:bid) never fails {
+    if (bid == 1i32)  { pass "ACT I: ST. JUDE ADMISSIONS"; }
+    if (bid == 2i32)  { pass "ACT II: THE GASLIT GALLERY"; }
+    if (bid == 3i32)  { pass "ACT III: THE CLOCKWORK PANOPTICON"; }
+    if (bid == 4i32)  { pass "ACT IV: MORNING SUN - ONLY FURNITURE"; }
+    if (bid == 5i32)  { pass "GATE LOCKED - SEEK THE BRASS WARD KEY"; }
+    if (bid == 6i32)  { pass "IRON MECHANISM ENGAGED"; }
+    if (bid == 7i32)  { pass "LUCID FLASH: ONLY COAT RACKS & CLOCKS"; }
+    if (bid == 8i32)  { pass "ONLY A WOODEN CANE IN MORNING LIGHT"; }
+    if (bid == 9i32)  { pass "ACQUIRED THE BRASS WARD KEY"; }
+    if (bid == 10i32) { pass "THE QUIET WARD - THE DOOR WAS OPEN"; }
+    if (bid == 11i32) { pass "SECRET APOTHECARY NICHE UNCOVERED"; }
+    if (bid == 12i32) { pass "FOLIO: 'PATIENT FOUGHT ONLY FURNITURE'"; }
+    pass "";
+};
+
+func:draw_hud = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
+    drop fill_rect(fb, 0i32, 160i32, 320i32, 2i32, 114u8);
+    drop fill_rect(fb, 0i32, 162i32, 320i32, 36i32, 37u8);
+    drop fill_rect(fb, 0i32, 198i32, 320i32, 2i32, 98u8);
+
+    drop fill_rect(fb,   6i32, 166i32, 74i32, 28i32,  6u8);
+    drop fill_rect(fb,  86i32, 166i32, 82i32, 28i32,  6u8);
+    drop fill_rect(fb, 174i32, 166i32, 34i32, 28i32, 10u8);
+    drop fill_rect(fb, 214i32, 166i32, 100i32, 28i32, 6u8);
+
+    drop draw_text_8x8(fb, ab, 14i32, 169i32, "VITALS", 110u8, 2i32);
+    drop draw_text_8x8(fb, ab, 24i32, 181i32, string_concat(raw fmt_int3(st.player.hp), "%"), 86u8, 2i32);
+
+    drop draw_text_8x8(fb, ab, 95i32, 169i32, "LUCIDITY", 180u8, 2i32);
+    uint8:luc_col = 184u8;
+    if (raw is_delusion_active(st)) { luc_col = 248u8; }
+    if (st.awakened != 0i32)        { luc_col = 122u8; }
+    drop draw_text_8x8(fb, ab, 106i32, 181i32, string_concat(raw fmt_int3(st.player.lucidity), "%"), luc_col, 2i32);
+
+    // Reactive Patient Cameo Portrait (eye glance tracking, periodic blink, hurt grimace)
+    drop fill_rect(fb, 183i32, 170i32, 16i32, 18i32, 144u8);
+    drop fill_rect(fb, 182i32, 168i32, 18i32,  4i32,  36u8);
+    int32:gx = raw clamp_i32(st.player.turn_glance, -1i32, 1i32);
+    bool:blinking = ((st.tic % 95i32) < 4i32);
+    if (blinking) {
+        drop fill_rect(fb, 186i32, 177i32, 3i32, 1i32, 42u8);
+        drop fill_rect(fb, 193i32, 177i32, 3i32, 1i32, 42u8);
+    } else {
+        uint8:eye_c = 12u8;
+        if (raw is_delusion_active(st)) { eye_c = 250u8; }
+        if (raw is_lucid_reality(st))   { eye_c = 178u8; }
+        drop fill_rect(fb, 186i32 + gx, 176i32, 3i32, 3i32, eye_c);
+        drop fill_rect(fb, 193i32 + gx, 176i32, 3i32, 3i32, eye_c);
+    }
+    if (st.player.hurt_tics > 0i32) {
+        drop fill_rect(fb, 187i32, 183i32, 8i32, 2i32, 84u8);
+    } else {
+        drop fill_rect(fb, 188i32, 183i32, 6i32, 1i32, 68u8);
+    }
+
+    string:wlbl = "SHARD";
+    if (st.player.weapon == 1i32) { wlbl = "LANTRN"; }
+    if (st.player.weapon == 2i32) { wlbl = "CHIME"; }
+    if (st.player.weapon == 3i32) {
+        if (st.awakened != 0i32) { wlbl = "W.CANE"; } else { wlbl = "S.CANE"; }
+    }
+    drop draw_text_8x8(fb, ab, 218i32, 169i32, wlbl, 118u8, 2i32);
+    drop draw_text_8x8(fb, ab, 274i32, 169i32, string_concat("W", raw fmt_int3(st.level_num)), 148u8, 2i32);
+    drop draw_text_8x8(fb, ab, 218i32, 181i32, string_concat("OIL:", raw fmt_int3(st.player.oil)), 114u8, 2i32);
+    if (st.player.has_key != 0i32) {
+        drop draw_text_8x8(fb, ab, 286i32, 181i32, "KEY", 124u8, 2i32);
+    } else {
+        if (st.journals_read > 0i32) {
+            drop draw_text_8x8(fb, ab, 286i32, 181i32, "JNL", 154u8, 2i32);
+        }
+    }
+
+    if (st.awakened == 0i32) {
+        drop fill_rect(fb, 159i32, 80i32, 3i32, 1i32, 120u8);
+        drop fill_rect(fb, 160i32, 79i32, 1i32, 3i32, 120u8);
+    }
+
+    if ((st.banner_tics > 0i32) && (st.banner_id > 0i32)) {
+        string:btxt = raw banner_string(st.banner_id);
+        if (btxt.len > 0i64) {
+            int32:tx = (320i32 - ((btxt.len =>! int32) * 8i32)) / 2i32;
+            if (tx < 4i32) { tx = 4i32; }
+            drop fill_rect(fb, 0i32, 4i32, 320i32, 12i32, 3u8);
+            uint8:banner_fg = 122u8;
+            if (raw is_lucid_reality(st)) { banner_fg = 186u8; }
+            drop draw_text_8x8(fb, ab, tx, 6i32, btxt, banner_fg, 1i32);
+        }
+    }
+    pass NIL;
+};
+
+func:draw_title_overlay = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
+    // Mahogany footer band behind admission card
+    drop fill_rect(fb, 0i32, 160i32, 320i32, 40i32, 35u8);
+    drop fill_rect(fb, 0i32, 160i32, 320i32, 2i32, 114u8);
+
+    // Ornate Top Victorian Brass Title Plaque (leaves center rows 66..134 open to live 3D rotating Rotunda!)
+    drop draw_brass_frame(fb, 24i32, 10i32, 272i32, 54i32, 5u8, 118u8, 102u8);
+    drop draw_text_2x(fb, ab, 104i32, 18i32, "N O O M", 125u8, 36i32);
+    drop draw_text_8x8(fb, ab, 40i32, 40i32, "THE QUIET WARD: DIRECTOR'S CUT", 154u8, 2i32);
+    drop draw_text_8x8(fb, ab, 68i32, 51i32, "ST. JUDE SANATORIUM, 1889", 112u8, 2i32);
+
+    // Bottom Victorian Admission Prompt Card
+    drop draw_brass_frame(fb, 16i32, 136i32, 288i32, 56i32, 5u8, 114u8, 98u8);
+    uint8:pcol = 126u8;
+    if (((st.mode_tics / 12i32) & 1i32) != 0i32) { pcol = 158u8; }
+    drop draw_text_8x8(fb, ab, 36i32, 145i32, "[ENTER / CLICK] ADMIT PATIENT", pcol, 2i32);
+    drop draw_text_8x8(fb, ab, 32i32, 159i32, string_concat("STARTING WARD: ACT ", string_concat(raw fmt_int3(st.level_num), "  [1-4]")), 182u8, 2i32);
+    drop draw_text_8x8(fb, ab, 32i32, 173i32, "[M] X11 MOUSE-LOOK   [ESC] QUIT", 146u8, 2i32);
+    pass NIL;
+};
+
+func:draw_intermission_screen = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
+    // Mahogany physician's desk + aged vellum clinical case ledger
+    drop fill_rect(fb, 0i32, 0i32, 320i32, 200i32, 34u8);
+    drop draw_brass_frame(fb, 12i32, 8i32, 296i32, 184i32, 148u8, 112u8, 52u8);
+
+    // Subtle ruled ledger ink lines + crimson wax seal
+    int32:ly = 44i32;
+    while (ly < 168i32) decreases (168i32 - ly) {
+        drop fill_rect(fb, 24i32, ly, 272i32, 1i32, 138u8);
+        ly = ly + 14i32;
+    }
+    drop fill_rect(fb, 276i32, 19i32, 16i32, 16i32, 84u8);
+    drop fill_rect(fb, 280i32, 23i32,  8i32,  8i32, 92u8);
+
+    drop draw_text_8x8(fb, ab, 26i32, 18i32, "ST. JUDE CLINICAL CASE LEDGER", 34u8, -1i32);
+    if (st.intermission_next == 2i32) {
+        drop draw_text_8x8(fb, ab, 32i32, 32i32, "WARD I CLEARED: ADMISSIONS", 76u8, -1i32);
+        drop draw_text_8x8(fb, ab, 28i32, 50i32, "DR. VANE: 'HE STRUCK AT COAT", 36u8, -1i32);
+        drop draw_text_8x8(fb, ab, 28i32, 64i32, "RACKS, SWEARING FOES STOOD BY'", 36u8, -1i32);
+    } else {
+        drop draw_text_8x8(fb, ab, 32i32, 32i32, "WARD II CLEARED: GAS GALLERY", 76u8, -1i32);
+        drop draw_text_8x8(fb, ab, 28i32, 50i32, "DR. VANE: 'THE BRASS CLOCK", 36u8, -1i32);
+        drop draw_text_8x8(fb, ab, 28i32, 64i32, "CHIMED & HE FIRED UPON IT'", 36u8, -1i32);
+    }
+
+    drop draw_text_8x8(fb, ab, 32i32,  86i32, string_concat("PHANTOMS DISPELLED : ", raw fmt_int3(st.foes_dissolved)), 4u8, -1i32);
+    drop draw_text_8x8(fb, ab, 32i32, 102i32, string_concat("SECRET NICHES      : ", string_concat(raw fmt_int3(st.secrets_found), " / 2")), 4u8, -1i32);
+    drop draw_text_8x8(fb, ab, 32i32, 118i32, string_concat("CASE FOLIOS READ   : ", string_concat(raw fmt_int3(st.journals_read), " / 2")), 4u8, -1i32);
+    drop draw_text_8x8(fb, ab, 32i32, 134i32, string_concat("PATIENT LUCIDITY   : ", string_concat(raw fmt_int3(st.player.lucidity), "%")), 4u8, -1i32);
+
+    drop fill_rect(fb, 24i32, 162i32, 272i32, 18i32, 36u8);
+    drop draw_text_8x8(fb, ab, 36i32, 167i32, "[ENTER / CLICK] NEXT WARD", 125u8, 2i32);
+    pass NIL;
+};
+
+func:draw_epilogue_overlay = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
+    // Frame sunlit garden sky around a crisp ivory & gold Certificate of Full Discharge
+    drop fill_rect(fb, 0i32, 160i32, 320i32, 40i32, 42u8);
+    drop fill_rect(fb, 0i32, 160i32, 320i32, 2i32, 122u8);
+
+    drop draw_brass_frame(fb, 16i32, 18i32, 288i32, 164i32, 155u8, 122u8, 106u8);
+    drop fill_rect(fb, 276i32, 28i32, 16i32, 16i32, 120u8); // gold sunroom seal
+    drop fill_rect(fb, 280i32, 32i32,  8i32,  8i32, 126u8);
+
+    drop draw_text_8x8(fb, ab, 28i32, 30i32, "CERTIFICATE OF FULL DISCHARGE", 35u8, -1i32);
+    drop draw_text_8x8(fb, ab, 44i32, 44i32, "ST. JUDE MORNING CONSERVATORY", 100u8, -1i32);
+
+    drop draw_text_8x8(fb, ab, 32i32, 66i32, "FEVER BROKEN IN MORNING LIGHT.", 6u8, -1i32);
+    drop draw_text_8x8(fb, ab, 32i32, 80i32, "NO MONSTERS WALKED ST. JUDE -", 6u8, -1i32);
+    drop draw_text_8x8(fb, ab, 28i32, 94i32, "ONLY COAT RACKS, CLOCKS & CHAIRS.", 6u8, -1i32);
+
+    drop draw_text_8x8(fb, ab, 32i32, 116i32, string_concat("DISPELLED:", string_concat(raw fmt_int3(st.foes_dissolved),
+        string_concat("  SECRETS:", string_concat(raw fmt_int3(st.secrets_found), "/2")))), 38u8, -1i32);
+    drop draw_text_8x8(fb, ab, 32i32, 130i32, string_concat("CASE FOLIOS:", string_concat(raw fmt_int3(st.journals_read), "/2  LUCIDITY:100%")), 38u8, -1i32);
+
+    drop fill_rect(fb, 28i32, 150i32, 264i32, 18i32, 202u8);
+    drop draw_text_8x8(fb, ab, 32i32, 155i32, "THE GARDEN GATE WAS NEVER LOCKED", 159u8, 2i32);
+    pass NIL;
+};
+
+// Renders one complete 320x200 8-bit indexed frame into `rb.fb_idx`.
+pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st, TrigTable->:trig) never fails {
+    if (st.screen_mode == 2i32) {
+        drop draw_intermission_screen(@(rb.fb_idx), ab, st);
+        pass NIL;
+    }
+
+    bool:lucid = raw is_lucid_reality(st);
+    bool:delus = raw is_delusion_active(st);
+    int32:cmap_id = raw active_colormap_id(st);
+    int32:mlight = st.player.muzzle_light;
+
+    int32:x = 0i32;
+    while (x < 320i32) decreases (320i32 - x) {
+        rb.ytop[x => int64] = 0i32;
+        rb.ybot[x => int64] = 159i32;
+        rb.zbuf[x => int64] = 2147483647i32;
+        x = x + 1i32;
+    }
+    drop list_clear(@(rb.pqueue));
+    drop list_clear(@(rb.mids));
+
+    int32:cam_x = st.player.x;
+    int32:cam_y = st.player.y;
+    int32:eye_z = st.player.eye_z;
+    int32:cos_a = raw trig_cos(trig, st.player.angle);
+    int32:sin_a = raw trig_sin(trig, st.player.angle);
+
+    drop list_push(@(rb.pqueue), PortalSlice{
+        sec_id: st.player.sector,
+        x0: 0i32,
+        x1: 319i32,
+        depth: 0i32
+    });
+
+    int64:qhead = 0i64;
+    while ((qhead < rb.pqueue.count) && (qhead < 96i64)) decreases (96i64 - qhead) {
+        PortalSlice:cur = rb.pqueue[qhead];
+        qhead = qhead + 1i64;
+
+        Sector:sec = st.sectors[cur.sec_id => int64];
+        int32:ceil_dz = sec.ceil_h - eye_z;
+        int32:floor_dz = sec.floor_h - eye_z;
+        int32:ftex = raw resolve_texture_id(sec.floor_tex, delus);
+        int32:ctex = raw resolve_texture_id(sec.ceil_tex, delus);
+
+        int32:wi = 0i32;
+        while (wi < sec.wall_count) decreases (sec.wall_count - wi) {
+            Wall:w = st.walls[(sec.first_wall + wi) => int64];
+
+            int32:dx0 = w.x0 - cam_x;
+            int32:dy0 = w.y0 - cam_y;
+            int32:dx1 = w.x1 - cam_x;
+            int32:dy1 = w.y1 - cam_y;
+
+            int32:z0 = (raw fx_mul(dx0, cos_a)) + (raw fx_mul(dy0, sin_a));
+            int32:rx0 = (raw fx_mul(dy0, cos_a)) - (raw fx_mul(dx0, sin_a));
+            int32:z1 = (raw fx_mul(dx1, cos_a)) + (raw fx_mul(dy1, sin_a));
+            int32:rx1 = (raw fx_mul(dy1, cos_a)) - (raw fx_mul(dx1, sin_a));
+
+            int32:u0_q16 = 0i32;
+            int32:u1_q16 = w.u_scale * 65536i32;
+            int32:z_near = 4096i32;
+
+            if ((z0 >= z_near) || (z1 >= z_near)) {
+                if (z0 < z_near) {
+                    int32:dz = z1 - z0;
+                    if (dz > 0i32) {
+                        int32:t = raw fx_div(z_near - z0, dz);
+                        rx0 = rx0 + (raw fx_mul(rx1 - rx0, t));
+                        u0_q16 = u0_q16 + (raw fx_mul(u1_q16 - u0_q16, t));
+                        z0 = z_near;
+                    }
+                } else {
+                    if (z1 < z_near) {
+                        int32:dz2 = z0 - z1;
+                        if (dz2 > 0i32) {
+                            int32:t2 = raw fx_div(z_near - z1, dz2);
+                            rx1 = rx1 + (raw fx_mul(rx0 - rx1, t2));
+                            u1_q16 = u1_q16 + (raw fx_mul(u0_q16 - u1_q16, t2));
+                            z1 = z_near;
+                        }
+                    }
+                }
+
+                int32:sx0 = 160i32 + (raw clamp_i64_to_i32(((rx0 => int64) * 160i64) / (z0 => int64)));
+                int32:sx1 = 160i32 + (raw clamp_i64_to_i32(((rx1 => int64) * 160i64) / (z1 => int64)));
+
+                if ((sx1 > sx0) && (sx1 >= cur.x0) && (sx0 <= cur.x1)) {
+                    int32:cx0 = raw max_i32(cur.x0, sx0);
+                    int32:cx1 = raw min_i32(cur.x1, sx1 - 1i32);
+                    if ((sx1 == 319i32) && (cur.x1 == 319i32)) { cx1 = 319i32; }
+
+                    int64:inv_z0 = (1073741824i64) / (z0 => int64);
+                    int64:inv_z1 = (1073741824i64) / (z1 => int64);
+                    int64:uoz0 = ((u0_q16 => int64) * 16384i64) / (z0 => int64);
+                    int64:uoz1 = ((u1_q16 => int64) * 16384i64) / (z1 => int64);
+                    int64:span_sx = (sx1 - sx0) => int64;
+
+                    int32:wall_bias = 0i32;
+                    if (raw abs_i32(w.x1 - w.x0) < raw abs_i32(w.y1 - w.y0)) { wall_bias = 2i32; }
+                    int32:wtex_main = raw resolve_texture_id(w.tex_main, delus);
+                    int32:wtex_up = raw resolve_texture_id(w.tex_upper, delus);
+                    int32:v_texels = (raw asr64(((sec.ceil_h - sec.floor_h) => int64) * 32i64, 16i32)) =>! int32;
+                    if (v_texels < 8i32) { v_texels = 8i32; }
+
+                    int32:open_run_start = -1i32;
+                    int32:col = cx0;
+                    while (col <= cx1) decreases (cx1 + 1i32 - col) {
+                        int32:yt = rb.ytop[col => int64];
+                        int32:yb = rb.ybot[col => int64];
+                        if (yt <= yb) {
+                            int64:num_x = (col - sx0) => int64;
+                            int64:iz = inv_z0 + (((inv_z1 - inv_z0) * num_x) / span_sx);
+                            if (iz < 16i64) { iz = 16i64; }
+                            int32:z_col = raw clamp_i64_to_i32(1073741824i64 / iz);
+                            if (z_col < z_near) { z_col = z_near; }
+                            int64:uoz = uoz0 + (((uoz1 - uoz0) * num_x) / span_sx);
+                            int32:tu = ((raw asr64(uoz * (z_col => int64), 30i32)) =>! int32) & 63i32;
+
+                            int32:cy_ceil = 80i32 - (raw clamp_i64_to_i32(((ceil_dz => int64) * 160i64) / (z_col => int64)));
+                            int32:cy_floor = 80i32 - (raw clamp_i64_to_i32(((floor_dz => int64) * 160i64) / (z_col => int64)));
+
+                            int32:ceil_end = raw min_i32(yb, cy_ceil - 1i32);
+                            if (ceil_end >= yt) {
+                                if (ctex == 99i32) {
+                                    drop draw_sky_column(@(rb.fb_idx), st, col, yt, ceil_end);
+                                } else {
+                                    drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, col, yt, ceil_end, ceil_dz, cam_x, cam_y, cos_a, sin_a, ctex, sec.light, mlight);
+                                }
+                                yt = ceil_end + 1i32;
+                            }
+                            int32:floor_beg = raw max_i32(yt, cy_floor + 1i32);
+                            if (floor_beg <= yb) {
+                                drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, col, floor_beg, yb, floor_dz, cam_x, cam_y, cos_a, sin_a, ftex, sec.light, mlight);
+                                yb = floor_beg - 1i32;
+                            }
+
+                            int32:sh_wall = raw shade_for_depth(sec.light, z_col, wall_bias, mlight);
+
+                            if (w.portal_sec < 0i32) {
+                                int32:wy0 = raw max_i32(yt, cy_ceil);
+                                int32:wy1 = raw min_i32(yb, cy_floor);
+                                if (wy0 <= wy1) {
+                                    drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, col, wy0, wy1, cy_ceil, cy_floor, wtex_main, tu, v_texels, sh_wall, false);
+                                }
+                                if (z_col < rb.zbuf[col => int64]) {
+                                    rb.zbuf[col => int64] = z_col;
+                                }
+                                rb.ytop[col => int64] = 160i32;
+                                rb.ybot[col => int64] = -1i32;
+                            } else {
+                                Sector:nsec = st.sectors[w.portal_sec => int64];
+                                int32:ncy_ceil = 80i32 - (raw clamp_i64_to_i32((((nsec.ceil_h - eye_z) => int64) * 160i64) / (z_col => int64)));
+                                int32:ncy_floor = 80i32 - (raw clamp_i64_to_i32((((nsec.floor_h - eye_z) => int64) * 160i64) / (z_col => int64)));
+
+                                if (nsec.ceil_h < sec.ceil_h) {
+                                    int32:uy0 = raw max_i32(yt, cy_ceil);
+                                    int32:uy1 = raw min_i32(yb, ncy_ceil - 1i32);
+                                    if (uy0 <= uy1) {
+                                        if (ctex == 99i32) {
+                                            drop draw_sky_column(@(rb.fb_idx), st, col, uy0, uy1);
+                                        } else {
+                                            int32:uv_tex = (raw asr64(((sec.ceil_h - nsec.ceil_h) => int64) * 32i64, 16i32)) =>! int32;
+                                            if (uv_tex < 4i32) { uv_tex = 4i32; }
+                                            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, col, uy0, uy1, cy_ceil, ncy_ceil, wtex_up, tu, uv_tex, sh_wall, false);
+                                        }
+                                    }
+                                    yt = raw max_i32(yt, ncy_ceil);
+                                }
+                                if (nsec.floor_h > sec.floor_h) {
+                                    int32:ly0 = raw max_i32(yt, ncy_floor + 1i32);
+                                    int32:ly1 = raw min_i32(yb, cy_floor);
+                                    if (ly0 <= ly1) {
+                                        int32:lv_tex = (raw asr64(((nsec.floor_h - sec.floor_h) => int64) * 32i64, 16i32)) =>! int32;
+                                        if (lv_tex < 4i32) { lv_tex = 4i32; }
+                                        drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, col, ly0, ly1, ncy_floor, cy_floor, wtex_main, tu, lv_tex, sh_wall, false);
+                                    }
+                                    yb = raw min_i32(yb, ncy_floor);
+                                }
+
+                                rb.ytop[col => int64] = yt;
+                                rb.ybot[col => int64] = yb;
+
+                                if ((w.tex_mid >= 0i32) && (yt <= yb) && (rb.mids.count < 640i64)) {
+                                    drop list_push(@(rb.mids), MidGrateCol{
+                                        x: col,
+                                        y_top: yt,
+                                        y_bot: yb,
+                                        ceil_y: raw max_i32(cy_ceil, ncy_ceil),
+                                        floor_y: raw min_i32(cy_floor, ncy_floor),
+                                        z: z_col,
+                                        tex_id: w.tex_mid,
+                                        tex_u: tu,
+                                        shade: sh_wall
+                                    });
+                                }
+
+                                if (yt <= yb) {
+                                    if (open_run_start < 0i32) { open_run_start = col; }
+                                } else {
+                                    if ((open_run_start >= 0i32) && (cur.depth < 18i32) && (rb.pqueue.count < 95i64)) {
+                                        drop list_push(@(rb.pqueue), PortalSlice{
+                                            sec_id: w.portal_sec,
+                                            x0: open_run_start,
+                                            x1: col - 1i32,
+                                            depth: cur.depth + 1i32
+                                        });
+                                        open_run_start = -1i32;
+                                    }
+                                }
+                                if ((yt > yb) && (z_col < rb.zbuf[col => int64])) {
+                                    rb.zbuf[col => int64] = z_col;
+                                }
+                            }
+                        } else {
+                            if ((open_run_start >= 0i32) && (w.portal_sec >= 0i32) && (cur.depth < 18i32) && (rb.pqueue.count < 95i64)) {
+                                drop list_push(@(rb.pqueue), PortalSlice{
+                                    sec_id: w.portal_sec,
+                                    x0: open_run_start,
+                                    x1: col - 1i32,
+                                    depth: cur.depth + 1i32
+                                });
+                                open_run_start = -1i32;
+                            }
+                        }
+                        col = col + 1i32;
+                    }
+                    if ((open_run_start >= 0i32) && (w.portal_sec >= 0i32) && (cur.depth < 18i32) && (rb.pqueue.count < 95i64)) {
+                        drop list_push(@(rb.pqueue), PortalSlice{
+                            sec_id: w.portal_sec,
+                            x0: open_run_start,
+                            x1: cx1,
+                            depth: cur.depth + 1i32
+                        });
+                    }
+                }
+            }
+            wi = wi + 1i32;
+        }
+    }
+
+    Sector:psec = st.sectors[st.player.sector => int64];
+    int32:pctex = raw resolve_texture_id(psec.ceil_tex, delus);
+    int32:pftex = raw resolve_texture_id(psec.floor_tex, delus);
+    int32:gx = 0i32;
+    while (gx < 320i32) decreases (320i32 - gx) {
+        int32:gyt = rb.ytop[gx => int64];
+        int32:gyb = rb.ybot[gx => int64];
+        if (gyt <= gyb) {
+            int32:mid_h = raw min_i32(gyb, 79i32);
+            if (gyt <= mid_h) {
+                if (pctex == 99i32) {
+                    drop draw_sky_column(@(rb.fb_idx), st, gx, gyt, mid_h);
+                } else {
+                    drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, gx, gyt, mid_h, psec.ceil_h - eye_z, cam_x, cam_y, cos_a, sin_a, pctex, psec.light, mlight);
+                }
+            }
+            int32:fl_beg = raw max_i32(gyt, 80i32);
+            if (fl_beg <= gyb) {
+                drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, gx, fl_beg, gyb, psec.floor_h - eye_z, cam_x, cam_y, cos_a, sin_a, pftex, psec.light, mlight);
+            }
+        }
+        gx = gx + 1i32;
+    }
+
+    // Collect & depth-sort visible billboard entities back-to-front
+    List<int32>:vis_idx = raw list_init::<int32>(64i64);
+    List<int32>:vis_z = raw list_init::<int32>(64i64);
+    List<int32>:vis_rx = raw list_init::<int32>(64i64);
+    int64:ei = 0i64;
+    while (ei < st.entities.count) decreases (st.entities.count - ei) {
+        Entity:e = st.entities[ei];
+        if ((e.kind != 0i32) && (e.state != 4i32)) {
+            int32:edx = e.x - cam_x;
+            int32:edy = e.y - cam_y;
+            int32:ez = (raw fx_mul(edx, cos_a)) + (raw fx_mul(edy, sin_a));
+            int32:erx = (raw fx_mul(edy, cos_a)) - (raw fx_mul(edx, sin_a));
+            if (ez > 8192i32) {
+                drop list_push(@vis_idx, ei =>! int32);
+                drop list_push(@vis_z, ez);
+                drop list_push(@vis_rx, erx);
+            }
+        }
+        ei = ei + 1i64;
+    }
+
+    int64:si = 1i64;
+    while (si < vis_idx.count) decreases (vis_idx.count - si) {
+        int32:ki = vis_idx[si];
+        int32:kz = vis_z[si];
+        int32:kr = vis_rx[si];
+        int64:sj = si;
+        while ((sj > 0i64) && (vis_z[sj - 1i64] < kz)) decreases sj {
+            vis_idx[sj] = vis_idx[sj - 1i64];
+            vis_z[sj] = vis_z[sj - 1i64];
+            vis_rx[sj] = vis_rx[sj - 1i64];
+            sj = sj - 1i64;
+        }
+        vis_idx[sj] = ki;
+        vis_z[sj] = kz;
+        vis_rx[sj] = kr;
+        si = si + 1i64;
+    }
+
+    int64:vi = 0i64;
+    while (vi < vis_idx.count) decreases (vis_idx.count - vi) {
+        int32:raw_ei = vis_idx[vi];
+        Entity:ent = st.entities[raw_ei => int64];
+        int32:ez2 = vis_z[vi];
+        int32:erx2 = vis_rx[vi];
+        int32:spr_id = raw resolve_entity_sprite(ent.kind, lucid, st.tic + (raw_ei * 5i32));
+        int32:spr_h_world = 85196i32;
+        if (ent.kind == 4i32) { spr_h_world = 111411i32; }
+        if (ent.kind >= 5i32) { spr_h_world = 45875i32; }
+
+        int32:scx = 160i32 + (raw clamp_i64_to_i32(((erx2 => int64) * 160i64) / (ez2 => int64)));
+        int32:y_bot = 80i32 - (raw clamp_i64_to_i32((((ent.z - eye_z) => int64) * 160i64) / (ez2 => int64)));
+        int32:y_top = 80i32 - (raw clamp_i64_to_i32((((ent.z + spr_h_world - eye_z) => int64) * 160i64) / (ez2 => int64)));
+        int32:pix_h = y_bot - y_top;
+        if (pix_h > 2i32) {
+            int32:half_w = pix_h / 2i32;
+            int32:sx_l = raw max_i32(0i32, scx - half_w);
+            int32:sx_r = raw min_i32(319i32, scx + half_w - 1i32);
+            int32:sy_t = raw max_i32(0i32, y_top);
+            int32:sy_b = raw min_i32(159i32, y_bot);
+            int32:slight = st.sectors[ent.sector => int64].light;
+            int32:sshade = raw shade_for_depth(slight, ez2, -2i32, mlight);
+            if ((ent.state == 3i32) && (!lucid)) { sshade = 0i32; }
+            int32:sp_base = (spr_id & 15i32) * 1024i32;
+            int32:cm_off = (((cmap_id & 3i32) * 32i32) + sshade) * 256i32;
+
+            int32:px = sx_l;
+            while (px <= sx_r) decreases (sx_r + 1i32 - px) {
+                if (ez2 < rb.zbuf[px => int64]) {
+                    int32:su = (((px - (scx - half_w)) * 32i32) / (half_w * 2i32)) & 31i32;
+                    int32:py = sy_t;
+                    while (py <= sy_b) decreases (sy_b + 1i32 - py) {
+                        int32:sv = (((py - y_top) * 32i32) / pix_h) & 31i32;
+                        uint8:spx = ab.sprites[(sp_base + (sv * 32i32) + su) => int64];
+                        if (spx != 0u8) {
+                            rb.fb_idx[((py * 320i32) + px) => int64] = ab.cmaps[(cm_off + (spx => int32)) => int64];
+                        }
+                        py = py + 1i32;
+                    }
+                }
+                px = px + 1i32;
+            }
+        }
+        vi = vi + 1i64;
+    }
+
+    int64:mi = rb.mids.count;
+    while (mi > 0i64) decreases mi {
+        mi = mi - 1i64;
+        MidGrateCol:mg = rb.mids[mi];
+        if (mg.z <= rb.zbuf[mg.x => int64]) {
+            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, mg.x, mg.y_top, mg.y_bot, mg.ceil_y, mg.floor_y, mg.tex_id, mg.tex_u, 64i32, mg.shade, true);
+        }
+    }
+
+    if (st.screen_mode == 0i32) {
+        drop draw_title_overlay(@(rb.fb_idx), ab, st);
+        pass NIL;
+    }
+    if (st.screen_mode == 3i32) {
+        drop draw_epilogue_overlay(@(rb.fb_idx), ab, st);
+        pass NIL;
+    }
+
+    drop draw_viewmodel(@(rb.fb_idx), st, trig);
+
+    if (st.player.hurt_tics > 0i32) {
+        drop fill_rect(@(rb.fb_idx), 0i32, 0i32, 320i32, 3i32, 86u8);
+        drop fill_rect(@(rb.fb_idx), 0i32, 157i32, 320i32, 3i32, 86u8);
+        drop fill_rect(@(rb.fb_idx), 0i32, 0i32, 3i32, 160i32, 86u8);
+        drop fill_rect(@(rb.fb_idx), 317i32, 0i32, 3i32, 160i32, 86u8);
+    }
+
+    if (st.automap_on != 0i32) {
+        drop draw_automap(@(rb.fb_idx), ab, st, trig);
+    }
+
+    drop draw_hud(@(rb.fb_idx), ab, st);
+    pass NIL;
+};
+
+pub func:hash_framebuffer = uint64(RenderBuffers->:rb) never fails {
+    uint64:h = raw fnv1a64_init();
+    int64:i = 0i64;
+    while (i < 64000i64) decreases (64000i64 - i) {
+        h = raw fnv1a64_u8(h, (<-rb).fb_idx[i]);
+        i = i + 1i64;
+    }
+    pass h;
+};

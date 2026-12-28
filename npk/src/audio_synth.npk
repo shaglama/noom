@@ -1,0 +1,221 @@
+// audio_synth.npk — Procedural 22,050 Hz s16le 3-Voice Music-Box, Harpsichord Arpeggio, Reed-Organ & SFX Synthesizer
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// Zero floating point; 630 stereo frames/tic * 35 Hz == 22,050 Hz exact; mirrored 1-to-1 by c/src/audio_synth.c.
+
+mod:audio_synth;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+use "./sim_game.npk".*;
+
+// Gothic minor music-box ostinato (16 steps, frequencies in Hz * 65536 / 22050 phase increment units)
+fixed int32[16]:K_OSTINATO_GASLIGHT = [
+    654i32, 778i32, 980i32, 778i32, 1038i32, 980i32, 778i32, 654i32,
+    617i32, 778i32, 925i32, 778i32,  980i32, 778i32, 617i32, 490i32
+];
+
+// Act IV peaceful C-major morning conservatory resolution
+fixed int32[16]:K_OSTINATO_MORNING = [
+    778i32, 980i32, 1165i32, 1556i32, 1308i32, 1165i32, 980i32, 778i32,
+    873i32, 1038i32, 1308i32, 1556i32, 1165i32, 980i32, 873i32, 778i32
+];
+
+pub func:init_audio_state = AudioState() never fails {
+    List<SfxVoice>:vs = raw list_init::<SfxVoice>(6i64);
+    int32:i = 0i32;
+    while (i < 6i32) decreases (6i32 - i) {
+        drop list_push(@vs, SfxVoice{ sfx_id: 0i32, pos: 0i32, dur: 0i32, phase: 0i32, freq_q16: 0i32 });
+        i = i + 1i32;
+    }
+    pass AudioState{
+        music_step: 0i32,
+        music_sample_in_step: 0i32,
+        lead_phase: 0i32,
+        arp_phase: 0i32,
+        drone_phase: 0i32,
+        pendulum_timer: 0i32,
+        noise_lfsr: 2223334445u32,
+        voices: move(vs)
+    };
+};
+
+func:spawn_sfx_voice = NIL(AudioState->:au, int32:sfx_id) never fails {
+    int32:dur = 3200i32;
+    int32:freq = 900i32;
+    if (sfx_id == 1i32)  { dur = 2400i32; freq = 2400i32; } // Mirror slash
+    if (sfx_id == 2i32)  { dur = 4400i32; freq =  520i32; } // Lantern flare whoosh
+    if (sfx_id == 3i32)  { dur = 8800i32; freq = 1760i32; } // Tuning fork chime
+    if (sfx_id == 4i32)  { dur = 5000i32; freq =  420i32; } // Silver cane shot
+    if (sfx_id == 5i32)  { dur = 1600i32; freq =  680i32; } // Wooden cane tap
+    if (sfx_id == 6i32)  { dur = 9000i32; freq =  190i32; } // Iron door / bookcase slide
+    if (sfx_id == 7i32)  { dur = 11025i32; freq = 210i32; } // Thunderclap Lucid Flash
+    if (sfx_id == 8i32)  { dur = 3600i32; freq = 1320i32; } // Pickup / ledger chime
+    if (sfx_id == 9i32)  { dur = 2600i32; freq =  340i32; } // Foe hit
+    if (sfx_id == 10i32) { dur = 15435i32; freq = 778i32; } // Awakening chord
+
+    int64:slot = 0i64;
+    int64:i = 0i64;
+    while (i < 6i64) decreases (6i64 - i) {
+        if (au.voices[i].sfx_id == 0i32) {
+            slot = i;
+            break;
+        }
+        if (au.voices[i].pos > au.voices[slot].pos) {
+            slot = i;
+        }
+        i = i + 1i64;
+    }
+    au.voices[slot].sfx_id = sfx_id;
+    au.voices[slot].pos = 0i32;
+    au.voices[slot].dur = dur;
+    au.voices[slot].phase = 0i32;
+    au.voices[slot].freq_q16 = freq;
+    pass NIL;
+};
+
+// Synthesizes 630 stereo int16 samples (1,260 int16 elements = 2,520 bytes) for 1 gameplay tic.
+pub func:audio_mix_tic = NIL(AudioState->:au, EngineState->:st, List<int16>->:pcm_out) never fails {
+    drop list_clear(pcm_out);
+
+    int32:mask = (<-st).pending_sfx;
+    int32:sid = 1i32;
+    while (sid <= 10i32) decreases (11i32 - sid) {
+        if ((mask & (1i32 << sid)) != 0i32) {
+            drop spawn_sfx_voice(au, sid);
+        }
+        sid = sid + 1i32;
+    }
+
+    bool:delus = raw is_delusion_active(st);
+    bool:awake = ((<-st).awakened != 0i32);
+
+    int32:s = 0i32;
+    while (s < 630i32) decreases (630i32 - s) {
+        uint32:lfsr = au.noise_lfsr;
+        uint32:bit = ((lfsr >> 0u32) ^ (lfsr >> 2u32) ^ (lfsr >> 3u32) ^ (lfsr >> 5u32)) & 1u32;
+        lfsr = (lfsr >> 1u32) | (bit << 15u32);
+        au.noise_lfsr = lfsr;
+        int32:noise_val = ((lfsr & 511u32) =>! int32) - 256i32;
+
+        // 1. Music-box celesta lead + Baroque harpsichord counter-arpeggio + reed-organ bass (5,512 samples/step)
+        int32:step_idx = au.music_step & 15i32;
+        int32:inc = K_OSTINATO_GASLIGHT[step_idx => int64];
+        if (awake) {
+            inc = K_OSTINATO_MORNING[step_idx => int64];
+        } else {
+            if (delus) {
+                inc = inc - 29i32 + ((au.music_sample_in_step / 256i32) & 15i32);
+            }
+        }
+        au.lead_phase = (au.lead_phase + inc) & 65535i32;
+        au.drone_phase = (au.drone_phase + (inc / 4i32)) & 65535i32;
+
+        int32:sub = (au.music_sample_in_step * 3i32) / 5512i32;
+        int32:sub_pos = au.music_sample_in_step % 1838i32;
+        int32:arp_inc = inc * 2i32;
+        if (sub == 1i32) {
+            if (awake) { arp_inc = (inc * 5i32) / 4i32; }
+            else       { arp_inc = (inc * 6i32) / 5i32; }
+        } else {
+            if (sub == 2i32) {
+                if (delus) { arp_inc = (inc * 7i32) / 5i32; }
+                else       { arp_inc = (inc * 3i32) / 2i32; }
+            }
+        }
+        au.arp_phase = (au.arp_phase + arp_inc) & 65535i32;
+
+        // Voice 1: Triangle-wave music-box celesta
+        int32:tri = au.lead_phase;
+        if (tri > 32768i32) { tri = 65536i32 - tri; }
+        tri = (tri - 16384i32) / 16i32;
+        int32:env = 5512i32 - au.music_sample_in_step;
+        if (env < 0i32) { env = 0i32; }
+        int32:lead_smp = (tri * env) / 4096i32;
+
+        // Voice 2: Plucked harpsichord triad arpeggio
+        int32:arp_raw = -160i32;
+        if (au.arp_phase < 16384i32) { arp_raw = 420i32; }
+        int32:arp_env = 1838i32 - sub_pos;
+        if (arp_env < 0i32) { arp_env = 0i32; }
+        int32:arp_smp = (arp_raw * arp_env) / 2048i32;
+
+        // Voice 3: Low reed-organ pedal drone
+        int32:drone_smp = -280i32;
+        if (au.drone_phase < 32768i32) { drone_smp = 280i32; }
+
+        au.music_sample_in_step = au.music_sample_in_step + 1i32;
+        if (au.music_sample_in_step >= 5512i32) {
+            au.music_sample_in_step = 0i32;
+            au.music_step = (au.music_step + 1i32) & 15i32;
+        }
+
+        // 2. Grandfather clock 1 Hz pendulum tick-tock
+        int32:pend_smp = 0i32;
+        if (au.pendulum_timer < 220i32) {
+            pend_smp = (noise_val * (220i32 - au.pendulum_timer)) / 48i32;
+        }
+        au.pendulum_timer = au.pendulum_timer + 1i32;
+        if (au.pendulum_timer >= 11025i32) {
+            au.pendulum_timer = 0i32;
+        }
+
+        // 3. Gentle rain ambience (clears in Act IV morning sunlight)
+        int32:rain_smp = noise_val / 5i32;
+        if (awake) { rain_smp = 0i32; }
+
+        // 4. Polyphonic SFX voices
+        int32:sfx_l = 0i32;
+        int32:sfx_r = 0i32;
+        int64:vi = 0i64;
+        while (vi < 6i64) decreases (6i64 - vi) {
+            int32:id = au.voices[vi].sfx_id;
+            if (id != 0i32) {
+                int32:pos = au.voices[vi].pos;
+                int32:dur = au.voices[vi].dur;
+                int32:rem = dur - pos;
+                int32:ph = (au.voices[vi].phase + au.voices[vi].freq_q16) & 65535i32;
+                au.voices[vi].phase = ph;
+                int32:sq = -1800i32;
+                if (ph < 32768i32) { sq = 1800i32; }
+
+                int32:vsmp = 0i32;
+                if ((id == 7i32) || (id == 4i32) || (id == 6i32)) {
+                    vsmp = (((noise_val * 10i32) + (sq / 2i32)) * rem) / dur;
+                } else {
+                    if ((id == 3i32) || (id == 8i32) || (id == 10i32)) {
+                        int32:t2 = ph;
+                        if (t2 > 32768i32) { t2 = 65536i32 - t2; }
+                        vsmp = (((t2 - 16384i32) / 6i32) * rem) / dur;
+                    } else {
+                        vsmp = (((sq / 2i32) + (noise_val * 4i32)) * rem) / dur;
+                    }
+                }
+                sfx_l = sfx_l + vsmp;
+                sfx_r = sfx_r + vsmp;
+
+                au.voices[vi].pos = pos + 1i32;
+                if (au.voices[vi].pos >= dur) {
+                    au.voices[vi].sfx_id = 0i32;
+                }
+            }
+            vi = vi + 1i64;
+        }
+
+        int32:mix_l = raw clamp_i32((lead_smp + (arp_smp / 2i32) + drone_smp + pend_smp + rain_smp + sfx_l) * 3i32, -32000i32, 32000i32);
+        int32:mix_r = raw clamp_i32(((lead_smp * 3i32 / 4i32) + arp_smp + drone_smp + pend_smp + rain_smp + sfx_r) * 3i32, -32000i32, 32000i32);
+        drop list_push(pcm_out, mix_l =>! int16);
+        drop list_push(pcm_out, mix_r =>! int16);
+        s = s + 1i32;
+    }
+    pass NIL;
+};
+
+pub func:hash_audio_tic = uint64(List<int16>->:pcm) never fails {
+    uint64:h = raw fnv1a64_init();
+    int64:i = 0i64;
+    while (i < (<-pcm).count) decreases ((<-pcm).count - i) {
+        h = raw fnv1a64_i16(h, (<-pcm)[i]);
+        i = i + 1i64;
+    }
+    pass h;
+};

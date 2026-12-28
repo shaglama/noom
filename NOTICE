@@ -1,0 +1,22 @@
+noom — The Quiet Ward
+Copyright 2026 shaglama and contributors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this product except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Third-Party & Upstream Notices:
+1. `npk/lib/nsys.npk` is bundled unmodified from the Nitpick standard library
+   (`https://github.com/alternative-intelligence-cp/nitpick`, commit `3f8b455`),
+   licensed under the Apache License, Version 2.0.
+2. `noom` is an original clean-room 2.5D engine, procedural asset generator,
+   audio synthesizer, and 4-act game ("The Quiet Ward"). It contains zero code,
+   map data, textures, sprites, palettes, or audio from Doom or any other game.
+3. The 8x8 text font follows the classic PC VGA 8x8 glyph shapes.
+
+Attribution:
+Engine, twin Nitpick/C17 lockstep implementation, procedural Victorian/delusion
+assets, zero-dependency X11/MIT-SHM client, and verification suite authored with
+Gemini 4 Carbon.

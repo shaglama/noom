@@ -1,0 +1,229 @@
+// world_types.npk — Canonical Data Structures & Symbolic Constants for noom v1.1 ("The Quiet Ward — Director's Cut")
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// Mirrored 1-to-1 by c/include/noom.h for frame-for-frame Nitpick <-> C17 lockstep.
+
+mod:world_types;
+
+// Screen / Presentation Modes
+pub func:MODE_TITLE = int32() never fails         { pass 0i32; };
+pub func:MODE_PLAYING = int32() never fails       { pass 1i32; };
+pub func:MODE_INTERMISSION = int32() never fails  { pass 2i32; };
+pub func:MODE_EPILOGUE = int32() never fails      { pass 3i32; };
+
+// Texture IDs (16 x 64x64 procedural surfaces; ceil_tex == 15 on outdoor/glass bays triggers angular parallax skybox!)
+pub func:TEX_WAINSCOT = int32() never fails       { pass 0i32; };
+pub func:TEX_DAMASK = int32() never fails         { pass 1i32; };
+pub func:TEX_STONE_ASHLAR = int32() never fails   { pass 2i32; };
+pub func:TEX_BRICK_VAULT = int32() never fails    { pass 3i32; };
+pub func:TEX_PARQUET = int32() never fails        { pass 4i32; };
+pub func:TEX_MARBLE_CHK = int32() never fails     { pass 5i32; };
+pub func:TEX_PLASTER_CEIL = int32() never fails   { pass 6i32; };
+pub func:TEX_IRON_GATE = int32() never fails      { pass 7i32; };
+pub func:TEX_BARS_MID = int32() never fails       { pass 8i32; };
+pub func:TEX_LANCET_GLASS = int32() never fails   { pass 9i32; };
+pub func:TEX_BOOKCASE = int32() never fails       { pass 10i32; };
+pub func:TEX_CONSERVATORY = int32() never fails   { pass 11i32; };
+pub func:TEX_GARDEN_ARCH = int32() never fails    { pass 12i32; };
+pub func:TEX_DEL_DAMASK = int32() never fails     { pass 13i32; };
+pub func:TEX_DEL_VORTEX = int32() never fails     { pass 14i32; };
+pub func:TEX_DEL_FLESH_IRON = int32() never fails { pass 15i32; };
+pub func:TEX_SKY_PARALLAX = int32() never fails   { pass 99i32; };
+
+// Colormap IDs (4 x 32-shade x 256-color tables)
+pub func:CMAP_GASLIGHT = int32() never fails      { pass 0i32; };
+pub func:CMAP_DELUSION = int32() never fails      { pass 1i32; };
+pub func:CMAP_LUCID_FLASH = int32() never fails   { pass 2i32; };
+pub func:CMAP_MORNING = int32() never fails       { pass 3i32; };
+
+// Sprite IDs (16 x 32x32 procedural billboard sprites:
+//   0..3   Delusion foes Frame A
+//   4..7   Reality furniture props (Coat Rack, Grandfather Clock, Draped Mirror, Wingback Chair)
+//   8..11  Pickups & Aether Orb (Tincture, Oil, Key, Orb)
+//   12..15 Delusion foes Frame B + Patient Journal Page!)
+pub func:SPR_ORDERLY_A = int32() never fails      { pass 0i32; };
+pub func:SPR_SENTINEL_A = int32() never fails     { pass 1i32; };
+pub func:SPR_APPARITION_A = int32() never fails   { pass 2i32; };
+pub func:SPR_WARDEN_A = int32() never fails       { pass 3i32; };
+pub func:SPR_COATRACK = int32() never fails       { pass 4i32; };
+pub func:SPR_CLOCK = int32() never fails          { pass 5i32; };
+pub func:SPR_DRAPED_MIRROR = int32() never fails  { pass 6i32; };
+pub func:SPR_WINGBACK_CHAIR = int32() never fails { pass 7i32; };
+pub func:SPR_TINCTURE = int32() never fails       { pass 8i32; };
+pub func:SPR_OIL_FLASK = int32() never fails      { pass 9i32; };
+pub func:SPR_WARD_KEY = int32() never fails       { pass 10i32; };
+pub func:SPR_AETHER_ORB = int32() never fails     { pass 11i32; };
+pub func:SPR_ORDERLY_B = int32() never fails      { pass 12i32; };
+pub func:SPR_SENTINEL_B = int32() never fails     { pass 13i32; };
+pub func:SPR_APPARITION_B = int32() never fails   { pass 14i32; };
+pub func:SPR_JOURNAL_PAGE = int32() never fails   { pass 15i32; };
+
+// Entity Kinds
+pub func:ENT_NONE = int32() never fails           { pass 0i32; };
+pub func:ENT_ORDERLY = int32() never fails        { pass 1i32; };
+pub func:ENT_SENTINEL = int32() never fails       { pass 2i32; };
+pub func:ENT_APPARITION = int32() never fails     { pass 3i32; };
+pub func:ENT_WARDEN = int32() never fails         { pass 4i32; };
+pub func:ENT_PICKUP_TINCTURE = int32() never fails { pass 5i32; };
+pub func:ENT_PICKUP_OIL = int32() never fails     { pass 6i32; };
+pub func:ENT_PICKUP_KEY = int32() never fails     { pass 7i32; };
+pub func:ENT_PROJ_PLAYER = int32() never fails    { pass 8i32; };
+pub func:ENT_PROJ_FOE = int32() never fails       { pass 9i32; };
+pub func:ENT_PICKUP_JOURNAL = int32() never fails { pass 10i32; };
+
+// Entity States
+pub func:EST_IDLE = int32() never fails           { pass 0i32; };
+pub func:EST_ALERT = int32() never fails          { pass 1i32; };
+pub func:EST_ATTACK = int32() never fails         { pass 2i32; };
+pub func:EST_PAIN = int32() never fails           { pass 3i32; };
+pub func:EST_DISSOLVED = int32() never fails      { pass 4i32; };
+
+// Period Viewmodel Instruments (0..3)
+pub func:WPN_MIRROR_SHARD = int32() never fails   { pass 0i32; };
+pub func:WPN_LANTERN_FLARE = int32() never fails  { pass 1i32; };
+pub func:WPN_TUNING_FORK = int32() never fails    { pass 2i32; };
+pub func:WPN_SILVER_CANE = int32() never fails    { pass 3i32; };
+
+// Sector Special Flags
+pub func:SEC_NORMAL = int32() never fails         { pass 0i32; };
+pub func:SEC_DOOR_GATE = int32() never fails      { pass 1i32; };
+pub func:SEC_LIFT_DAIS = int32() never fails      { pass 2i32; };
+pub func:SEC_WINDOW_STORM = int32() never fails   { pass 3i32; };
+pub func:SEC_DELUSION_BREATHE = int32() never fails { pass 4i32; };
+pub func:SEC_EXIT_ARCH = int32() never fails      { pass 5i32; };
+pub func:SEC_SECRET_NICHE = int32() never fails   { pass 6i32; };
+
+// InputCmd Button Bits
+pub func:BTN_ATTACK = uint32() never fails        { pass 1u32; };
+pub func:BTN_USE = uint32() never fails           { pass 2u32; };
+pub func:BTN_LUCID = uint32() never fails         { pass 4u32; };
+pub func:BTN_AUTOMAP = uint32() never fails       { pass 8u32; };
+pub func:BTN_SPRINT = uint32() never fails        { pass 16u32; };
+pub func:BTN_START = uint32() never fails         { pass 32u32; };
+
+pub struct:InputCmd = {
+    int32:fwd;          // -128..+128 forward/back thrust
+    int32:strafe;       // -128..+128 right/left thrust
+    int32:turn;         // Bam12 delta per tic (keyboard + X11 mouse-look)
+    uint32:buttons;     // BTN_* bitmask
+    int32:weapon_req;   // -1 = keep, 0..3 = switch weapon
+};
+
+pub struct:Wall = {
+    int32:x0;
+    int32:y0;
+    int32:x1;
+    int32:y1;
+    int32:portal_sec;
+    int32:tex_main;
+    int32:tex_upper;
+    int32:tex_mid;
+    int32:u_scale;
+    int32:blocks_move;
+};
+
+pub struct:Sector = {
+    int32:first_wall;
+    int32:wall_count;
+    int32:floor_h;
+    int32:ceil_h;
+    int32:base_floor_h;
+    int32:base_ceil_h;
+    int32:target_h;
+    int32:floor_tex;
+    int32:ceil_tex;
+    int32:light;
+    int32:special;
+    int32:tag;
+    int32:active;
+    int32:timer;
+};
+
+pub struct:Entity = {
+    int32:kind;
+    int32:state;
+    int32:x;
+    int32:y;
+    int32:z;
+    int32:vx;
+    int32:vy;
+    int32:sector;
+    int32:angle;
+    int32:hp;
+    int32:timer;
+    int32:radius;
+};
+
+pub struct:Player = {
+    int32:x;
+    int32:y;
+    int32:z;
+    int32:eye_z;
+    int32:vx;
+    int32:vy;
+    int32:angle;
+    int32:sector;
+    int32:hp;
+    int32:lucidity;
+    int32:oil;
+    int32:has_key;
+    int32:weapon;
+    int32:wpn_cooldown;
+    int32:wpn_frame;
+    int32:bob_phase;
+    int32:hurt_tics;
+    int32:muzzle_light; // dynamic point-light boost from lantern/cane flash
+    int32:turn_glance;  // -1..+1 HUD cameo eye tracking
+};
+
+pub struct:SfxVoice = {
+    int32:sfx_id;
+    int32:pos;
+    int32:dur;
+    int32:phase;
+    int32:freq_q16;
+};
+
+pub struct:AudioState = {
+    int32:music_step;
+    int32:music_sample_in_step;
+    int32:lead_phase;
+    int32:arp_phase;
+    int32:drone_phase;
+    int32:pendulum_timer;
+    uint32:noise_lfsr;
+    List<SfxVoice>:voices;
+};
+
+pub struct:AssetBank = {
+    List<uint32>:pal_rgb;     // 256 x 0x00RRGGBB
+    List<uint8>:cmaps;        // 4 * 32 * 256 = 32,768 B
+    List<uint8>:textures;     // 16 * 64 * 64 = 65,536 B
+    List<uint8>:sprites;      // 16 * 32 * 32 = 16,384 B
+    List<uint8>:font8x8;      // 96 * 8 = 768 B
+};
+
+pub struct:EngineState = {
+    int32:screen_mode;        // MODE_TITLE, MODE_PLAYING, MODE_INTERMISSION, MODE_EPILOGUE
+    int32:intermission_next;  // target level_num after intermission ledger
+    int32:mode_tics;          // tics spent in current title/intermission/epilogue screen
+    int32:level_num;          // 1..4 (Act I..Act IV)
+    int32:tic;                // global tic counter
+    int32:level_tic;          // tic counter within current act
+    uint32:rng;               // deterministic xorshift32 state
+    int32:lucid_flash_tics;   // > 0 during lightning thunderclap or Tincture flash
+    int32:delusion_spike_tics;// > 0 during delusion distortion wave
+    int32:awakened;           // 1 permanently in Act IV ("The Morning Conservatory")
+    int32:automap_on;         // 0 or 1 (Tab toggle)
+    int32:campaign_complete;  // 1 when stepping through Act IV garden archway
+    int32:banner_id;          // active narrative caption ID
+    int32:banner_tics;        // tics remaining to display caption
+    int32:pending_sfx;        // bitmask of SFX_* triggered on current tic
+    int32:foes_dissolved;     // total hallucinations dispelled
+    int32:secrets_found;      // secret apothecary/reading niches uncovered
+    int32:secrets_total;      // total secrets across acts (2)
+    int32:journals_read;      // collectible clinical journal pages read
+    Player:player;
+    List<Sector>:sectors;
+    List<Wall>:walls;
+    List<Entity>:entities;
+};

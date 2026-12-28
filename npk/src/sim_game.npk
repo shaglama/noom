@@ -1,0 +1,713 @@
+// sim_game.npk — Deterministic Q16.16 Physics, Title/Intermission/Epilogue State Machine, Secrets, Lucid Flashes & AI
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// Zero floating point; mirrored 1-to-1 by c/src/sim_game.c.
+
+mod:sim_game;
+
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+use "./world_maps.npk".*;
+
+pub func:is_lucid_reality = bool(EngineState->:st) never fails {
+    pass (((<-st).awakened != 0i32) || ((<-st).lucid_flash_tics > 0i32));
+};
+
+pub func:is_delusion_active = bool(EngineState->:st) never fails {
+    if (raw is_lucid_reality(st)) { pass false; }
+    if ((<-st).level_num == 3i32) { pass true; }
+    if ((<-st).delusion_spike_tics > 0i32) { pass true; }
+    if ((<-st).player.lucidity < 35i32) { pass true; }
+    pass false;
+};
+
+pub func:active_colormap_id = int32(EngineState->:st) never fails {
+    if ((<-st).awakened != 0i32) { pass 3i32; } // CMAP_MORNING
+    if ((<-st).lucid_flash_tics > 0i32) { pass 2i32; } // CMAP_LUCID_FLASH
+    if (raw is_delusion_active(st)) { pass 1i32; } // CMAP_DELUSION
+    pass 0i32; // CMAP_GASLIGHT
+};
+
+// Checks whether moving a circle of `radius` to `(nx, ny)` from `cur_sec` is allowed across solid/portal walls.
+func:can_occupy_pos = bool(EngineState->:st, int32:cur_sec, int32:nx, int32:ny, int32:cur_z, int32:radius) never fails {
+    int32:target_sec = raw find_sector_containing(@(st.sectors), @(st.walls), cur_sec, nx, ny);
+    if (!(raw point_in_sector(@(st.sectors), @(st.walls), target_sec, nx, ny))) {
+        pass false;
+    }
+    // Check clearance in target_sec (step height <= 0.42m = 27525, headroom >= 0.75m = 49152)
+    Sector:ts = st.sectors[target_sec => int64];
+    if ((ts.floor_h - cur_z) > 27525i32) { pass false; }
+    if ((ts.ceil_h - ts.floor_h) < 49152i32) { pass false; }
+
+    // Check distance against all blocking walls of `cur_sec` and `target_sec`
+    int32:pass_idx = 0i32;
+    while (pass_idx < 2i32) decreases (2i32 - pass_idx) {
+        int32:chk_sec = cur_sec;
+        if (pass_idx == 1i32) { chk_sec = target_sec; }
+        if ((pass_idx == 0i32) || (target_sec != cur_sec)) {
+            int32:fw = st.sectors[chk_sec => int64].first_wall;
+            int32:wc = st.sectors[chk_sec => int64].wall_count;
+            int32:i = 0i32;
+            while (i < wc) decreases (wc - i) {
+                Wall:w = st.walls[(fw + i) => int64];
+                bool:blocking = (w.portal_sec < 0i32) || (w.blocks_move != 0i32);
+                if (!blocking && (w.portal_sec >= 0i32)) {
+                    Sector:ps = st.sectors[w.portal_sec => int64];
+                    if ((ps.floor_h - cur_z) > 27525i32) { blocking = true; }
+                    if ((ps.ceil_h - ps.floor_h) < 49152i32) { blocking = true; }
+                    if ((ps.ceil_h - cur_z) < 49152i32) { blocking = true; }
+                }
+                if (blocking) {
+                    int64:wx = (w.x1 - w.x0) => int64;
+                    int64:wy = (w.y1 - w.y0) => int64;
+                    int64:len2 = raw asr64((wx * wx) + (wy * wy), 16i32);
+                    if (len2 > 0i64) {
+                        int64:px = (nx - w.x0) => int64;
+                        int64:py = (ny - w.y0) => int64;
+                        int64:dot = raw asr64((px * wx) + (py * wy), 16i32);
+                        int64:t_q16 = (dot * 65536i64) / len2;
+                        if (t_q16 < 0i64)     { t_q16 = 0i64; }
+                        if (t_q16 > 65536i64) { t_q16 = 65536i64; }
+                        int32:cx = w.x0 + (raw clamp_i64_to_i32(raw asr64(wx * t_q16, 16i32)));
+                        int32:cy = w.y0 + (raw clamp_i64_to_i32(raw asr64(wy * t_q16, 16i32)));
+                        int32:dist = raw fx_hypot(nx - cx, ny - cy);
+                        if (dist < radius) {
+                            pass false;
+                        }
+                    }
+                }
+                i = i + 1i32;
+            }
+        }
+        pass_idx = pass_idx + 1i32;
+    }
+    pass true;
+};
+
+func:trigger_use_ahead = NIL(EngineState->:st, TrigTable->:trig) never fails {
+    int32:fx = raw trig_cos(trig, st.player.angle);
+    int32:fy = raw trig_sin(trig, st.player.angle);
+    // Probe 0.70m, 1.40m, and 2.10m ahead for SEC_DOOR_GATE (1), SEC_LIFT_DAIS (2), or SEC_SECRET_NICHE (6)
+    int32:step = 1i32;
+    while (step <= 3i32) decreases (4i32 - step) {
+        int32:reach = step * 45875i32;
+        int32:px = st.player.x + (raw fx_mul(fx, reach));
+        int32:py = st.player.y + (raw fx_mul(fy, reach));
+        int32:sec = raw find_sector_containing(@(st.sectors), @(st.walls), st.player.sector, px, py);
+        if ((sec >= 0i32) && ((sec => int64) < st.sectors.count)) {
+            int32:sp = st.sectors[sec => int64].special;
+            if ((sp == 1i32) || (sp == 2i32)) {
+                if ((st.sectors[sec => int64].tag == 1i32) && (st.player.has_key == 0i32)) {
+                    st.banner_id = 5i32; // "GATE LOCKED - SEEK THE BRASS WARD KEY"
+                    st.banner_tics = 55i32;
+                } else {
+                    if (st.sectors[sec => int64].active == 0i32) {
+                        st.sectors[sec => int64].active = 1i32;
+                        st.pending_sfx = st.pending_sfx | (1i32 << 6i32); // SFX_IRON_DOOR
+                        st.banner_id = 6i32; // "IRON MECHANISM ENGAGED"
+                        st.banner_tics = 45i32;
+                    }
+                }
+                pass NIL;
+            }
+            if (sp == 6i32) {
+                if (st.sectors[sec => int64].active == 0i32) {
+                    st.sectors[sec => int64].active = 1i32;
+                    st.secrets_found = st.secrets_found + 1i32;
+                    st.pending_sfx = st.pending_sfx | (1i32 << 6i32) | (1i32 << 8i32);
+                    st.banner_id = 11i32; // "SECRET APOTHECARY NICHE UNCOVERED"
+                    st.banner_tics = 80i32;
+                }
+                pass NIL;
+            }
+        }
+        step = step + 1i32;
+    }
+    pass NIL;
+};
+
+func:fire_player_instrument = NIL(EngineState->:st, TrigTable->:trig) never fails {
+    int32:w = st.player.weapon;
+    if (st.awakened != 0i32) {
+        // In Act IV ("The Morning Conservatory"), your cane-gun is just an ordinary wooden walking cane!
+        st.player.wpn_cooldown = 14i32;
+        st.player.wpn_frame = 10i32;
+        st.pending_sfx = st.pending_sfx | (1i32 << 5i32); // SFX_CANE_TAP
+        st.banner_id = 8i32; // "ONLY A WOODEN CANE IN MORNING LIGHT"
+        st.banner_tics = 70i32;
+        pass NIL;
+    }
+
+    int32:cost = 0i32;
+    int32:cd = 12i32;
+    int32:dmg = 22i32;
+    int32:max_range = 1048576i32; // 16.0m
+    if (w == 0i32) {
+        cost = 0i32; cd = 10i32; dmg = 26i32; max_range = 114688i32; // 1.75m
+        st.pending_sfx = st.pending_sfx | (1i32 << 1i32);
+    } else {
+        if (w == 1i32) {
+            cost = 3i32; cd = 13i32; dmg = 30i32;
+        } else {
+            if (w == 2i32) {
+                cost = 5i32; cd = 16i32; dmg = 38i32; max_range = 589824i32; // 9.0m
+            } else {
+                cost = 6i32; cd = 18i32; dmg = 50i32; max_range = 1310720i32; // 20.0m
+            }
+        }
+    }
+
+    if (st.player.oil < cost) {
+        st.player.weapon = 0i32;
+        w = 0i32;
+        cost = 0i32; cd = 10i32; dmg = 26i32; max_range = 114688i32;
+        st.pending_sfx = st.pending_sfx | (1i32 << 1i32);
+    }
+    st.player.oil = st.player.oil - cost;
+    st.player.wpn_cooldown = cd;
+    st.player.wpn_frame = 10i32;
+
+    if (w == 1i32) { st.player.muzzle_light = 10i32; }
+    if (w == 2i32) { st.player.muzzle_light = 6i32; }
+    if (w == 3i32) { st.player.muzzle_light = 12i32; }
+
+    int32:fx = raw trig_cos(trig, st.player.angle);
+    int32:fy = raw trig_sin(trig, st.player.angle);
+
+    if (w == 1i32) {
+        st.pending_sfx = st.pending_sfx | (1i32 << 2i32);
+        drop list_push(@(st.entities), Entity{
+            kind: 8i32, // ENT_PROJ_PLAYER
+            state: 1i32,
+            x: st.player.x + (raw fx_mul(fx, 24576i32)),
+            y: st.player.y + (raw fx_mul(fy, 24576i32)),
+            z: st.player.z + 32768i32,
+            vx: raw fx_mul(fx, 26214i32),
+            vy: raw fx_mul(fy, 26214i32),
+            sector: st.player.sector,
+            angle: st.player.angle,
+            hp: dmg,
+            timer: 55i32,
+            radius: 12288i32
+        });
+        pass NIL;
+    }
+
+    if (w == 2i32) { st.pending_sfx = st.pending_sfx | (1i32 << 3i32); }
+    if (w == 3i32) { st.pending_sfx = st.pending_sfx | (1i32 << 4i32); }
+
+    int32:cone_tol = 180i32;
+    if (w == 0i32) { cone_tol = 380i32; }
+    if (w == 2i32) { cone_tol = 340i32; }
+
+    int64:best_idx = -1i64;
+    int32:best_dist = max_range;
+    int64:ent_count = st.entities.count;
+    int64:i = 0i64;
+    while (i < ent_count) decreases (ent_count - i) {
+        int32:ek = st.entities[i].kind;
+        if ((ek >= 1i32) && (ek <= 4i32) && (st.entities[i].state != 4i32)) {
+            int32:dx = st.entities[i].x - st.player.x;
+            int32:dy = st.entities[i].y - st.player.y;
+            int32:dist = raw fx_hypot(dx, dy);
+            if ((dist <= best_dist) && (dist > 0i32)) {
+                int32:aim = raw bam12_atan2(dy, dx);
+                int32:adiff = (aim - st.player.angle) & 4095i32;
+                if (adiff > 2048i32) { adiff = 4096i32 - adiff; }
+                if (adiff <= cone_tol) {
+                    best_dist = dist;
+                    best_idx = i;
+                }
+            }
+        }
+        i = i + 1i64;
+    }
+
+    if (best_idx >= 0i64) {
+        st.entities[best_idx].hp = st.entities[best_idx].hp - dmg;
+        st.entities[best_idx].state = 3i32; // EST_PAIN
+        st.entities[best_idx].timer = 8i32;
+        st.pending_sfx = st.pending_sfx | (1i32 << 9i32); // SFX_FOE_HIT
+        if (st.entities[best_idx].hp <= 0i32) {
+            int32:dead_kind = st.entities[best_idx].kind;
+            st.entities[best_idx].state = 4i32; // EST_DISSOLVED
+            st.foes_dissolved = st.foes_dissolved + 1i32;
+            st.player.lucidity = raw clamp_i32(st.player.lucidity + 8i32, 0i32, 100i32);
+            if (dead_kind == 4i32) {
+                // Defeating THE PANOPTICON WARDEN shatters the fever delusion immediately into Act IV!
+                st.pending_sfx = st.pending_sfx | (1i32 << 10i32); // SFX_AWAKEN_CHORD
+                drop load_campaign_level(st, 4i32, false);
+            }
+        }
+    }
+    pass NIL;
+};
+
+func:update_sectors = NIL(EngineState->:st, TrigTable->:trig) never fails {
+    int64:i = 0i64;
+    while (i < st.sectors.count) decreases (st.sectors.count - i) {
+        int32:sp = st.sectors[i].special;
+        if (sp == 1i32) {
+            // SEC_DOOR_GATE
+            if (st.sectors[i].active == 1i32) {
+                st.sectors[i].ceil_h = st.sectors[i].ceil_h + 9830i32;
+                if (st.sectors[i].ceil_h >= st.sectors[i].target_h) {
+                    st.sectors[i].ceil_h = st.sectors[i].target_h;
+                    st.sectors[i].active = 2i32;
+                    st.sectors[i].timer = 140i32;
+                }
+            } else {
+                if (st.sectors[i].active == 2i32) {
+                    if (st.sectors[i].timer > 0i32) {
+                        st.sectors[i].timer = st.sectors[i].timer - 1i32;
+                    } else {
+                        if (st.player.sector != (i =>! int32)) {
+                            st.sectors[i].active = 3i32;
+                        }
+                    }
+                } else {
+                    if (st.sectors[i].active == 3i32) {
+                        if (st.player.sector == (i =>! int32)) {
+                            st.sectors[i].active = 1i32;
+                        } else {
+                            st.sectors[i].ceil_h = st.sectors[i].ceil_h - 6553i32;
+                            if (st.sectors[i].ceil_h <= st.sectors[i].base_ceil_h) {
+                                st.sectors[i].ceil_h = st.sectors[i].base_ceil_h;
+                                st.sectors[i].active = 0i32;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (sp == 2i32) {
+                // SEC_LIFT_DAIS
+                if ((st.player.sector == (i =>! int32)) && (st.sectors[i].active == 0i32)) {
+                    st.sectors[i].active = 1i32;
+                    st.pending_sfx = st.pending_sfx | (1i32 << 6i32);
+                }
+                if (st.sectors[i].active == 1i32) {
+                    st.sectors[i].floor_h = st.sectors[i].floor_h + 3276i32;
+                    if (st.sectors[i].floor_h >= st.sectors[i].target_h) {
+                        st.sectors[i].floor_h = st.sectors[i].target_h;
+                        st.sectors[i].active = 2i32;
+                        st.sectors[i].timer = 175i32;
+                    }
+                }
+            } else {
+                if (sp == 4i32) {
+                    // SEC_DELUSION_BREATHE
+                    int32:ph = ((st.level_tic * 36i32) + (st.sectors[i].tag * 1024i32)) & 4095i32;
+                    int32:wave = raw fx_mul(raw trig_sin(trig, ph), 26214i32);
+                    st.sectors[i].ceil_h = st.sectors[i].base_ceil_h + wave;
+                } else {
+                    if (sp == 6i32) {
+                        // SEC_SECRET_NICHE: slides open permanently once discovered
+                        if (st.sectors[i].active == 1i32) {
+                            st.sectors[i].ceil_h = st.sectors[i].ceil_h + 9830i32;
+                            if (st.sectors[i].ceil_h >= st.sectors[i].target_h) {
+                                st.sectors[i].ceil_h = st.sectors[i].target_h;
+                                st.sectors[i].active = 2i32;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+func:update_entities = NIL(EngineState->:st, TrigTable->:trig) never fails {
+    bool:lucid = raw is_lucid_reality(st);
+    int64:ent_count = st.entities.count;
+    int64:i = 0i64;
+    while (i < ent_count) decreases (ent_count - i) {
+        int32:ek = st.entities[i].kind;
+        int32:est = st.entities[i].state;
+
+        if ((((ek >= 5i32) && (ek <= 7i32)) || (ek == 10i32)) && (est != 4i32)) {
+            int32:pd = raw fx_hypot(st.entities[i].x - st.player.x, st.entities[i].y - st.player.y);
+            if (pd < 42598i32) {
+                st.entities[i].state = 4i32;
+                st.pending_sfx = st.pending_sfx | (1i32 << 8i32); // SFX_PICKUP
+                if (ek == 5i32) {
+                    st.player.hp = raw clamp_i32(st.player.hp + 25i32, 0i32, 100i32);
+                    st.player.lucidity = raw clamp_i32(st.player.lucidity + 30i32, 0i32, 100i32);
+                    st.lucid_flash_tics = 32i32;
+                    st.pending_sfx = st.pending_sfx | (1i32 << 7i32);
+                    st.banner_id = 7i32;
+                    st.banner_tics = 85i32;
+                }
+                if (ek == 6i32) {
+                    st.player.oil = raw clamp_i32(st.player.oil + 35i32, 0i32, 100i32);
+                }
+                if (ek == 7i32) {
+                    st.player.has_key = 1i32;
+                    st.banner_id = 9i32;
+                    st.banner_tics = 70i32;
+                }
+                if (ek == 10i32) {
+                    st.journals_read = st.journals_read + 1i32;
+                    st.player.lucidity = raw clamp_i32(st.player.lucidity + 15i32, 0i32, 100i32);
+                    st.lucid_flash_tics = raw max_i32(st.lucid_flash_tics, 16i32);
+                    st.banner_id = 12i32; // "FOLIO: 'PATIENT FOUGHT ONLY FURNITURE'"
+                    st.banner_tics = 90i32;
+                }
+            }
+        } else {
+        if ((ek == 8i32) || (ek == 9i32)) {
+            if ((est != 4i32) && (st.entities[i].timer > 0i32)) {
+                st.entities[i].timer = st.entities[i].timer - 1i32;
+                int32:nx = st.entities[i].x + st.entities[i].vx;
+                int32:ny = st.entities[i].y + st.entities[i].vy;
+                if (!(raw can_occupy_pos(st, st.entities[i].sector, nx, ny, st.entities[i].z, 8192i32))) {
+                    st.entities[i].state = 4i32;
+                } else {
+                    st.entities[i].x = nx;
+                    st.entities[i].y = ny;
+                    st.entities[i].sector = raw find_sector_containing(@(st.sectors), @(st.walls), st.entities[i].sector, nx, ny);
+                    if (ek == 8i32) {
+                        int64:fi = 0i64;
+                        while (fi < st.entities.count) decreases (st.entities.count - fi) {
+                            int32:fk = st.entities[fi].kind;
+                            if ((fk >= 1i32) && (fk <= 4i32) && (st.entities[fi].state != 4i32)) {
+                                if ((raw fx_hypot(nx - st.entities[fi].x, ny - st.entities[fi].y)) < 36044i32) {
+                                    st.entities[fi].hp = st.entities[fi].hp - st.entities[i].hp;
+                                    st.entities[fi].state = 3i32;
+                                    st.entities[fi].timer = 8i32;
+                                    st.entities[i].state = 4i32;
+                                    st.pending_sfx = st.pending_sfx | (1i32 << 9i32);
+                                    if (st.entities[fi].hp <= 0i32) {
+                                        int32:dk = st.entities[fi].kind;
+                                        st.entities[fi].state = 4i32;
+                                        st.foes_dissolved = st.foes_dissolved + 1i32;
+                                        if (dk == 4i32) {
+                                            st.pending_sfx = st.pending_sfx | (1i32 << 10i32);
+                                            drop load_campaign_level(st, 4i32, false);
+                                            pass NIL;
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            fi = fi + 1i64;
+                        }
+                    } else {
+                        if (lucid) {
+                            st.entities[i].state = 4i32;
+                        } else {
+                            if ((raw fx_hypot(nx - st.player.x, ny - st.player.y)) < 29491i32) {
+                                st.entities[i].state = 4i32;
+                                st.player.hp = raw clamp_i32(st.player.hp - 9i32, 1i32, 100i32);
+                                st.player.lucidity = raw clamp_i32(st.player.lucidity - 5i32, 5i32, 100i32);
+                                st.player.hurt_tics = 8i32;
+                            }
+                        }
+                    }
+                }
+                if (st.entities[i].timer <= 0i32) { st.entities[i].state = 4i32; }
+            }
+        } else {
+        if ((ek >= 1i32) && (ek <= 4i32) && (est != 4i32)) {
+            if (!lucid) {
+                if (st.entities[i].timer > 0i32) {
+                    st.entities[i].timer = st.entities[i].timer - 1i32;
+                } else {
+                    int32:dx = st.player.x - st.entities[i].x;
+                    int32:dy = st.player.y - st.entities[i].y;
+                    int32:dist = raw fx_hypot(dx, dy);
+                    if (dist < 917504i32) {
+                        int32:ang = raw bam12_atan2(dy, dx);
+                        st.entities[i].angle = ang;
+                        st.entities[i].state = 1i32;
+                        int32:spd = 3604i32;
+                        if (ek == 2i32) { spd = 2293i32; }
+                        if (ek == 3i32) { spd = 4259i32; }
+                        if (ek == 4i32) { spd = 3112i32; }
+
+                        if (dist > 58982i32) {
+                            int32:mx = st.entities[i].x + (raw fx_mul(raw trig_cos(trig, ang), spd));
+                            int32:my = st.entities[i].y + (raw fx_mul(raw trig_sin(trig, ang), spd));
+                            if (raw can_occupy_pos(st, st.entities[i].sector, mx, my, st.entities[i].z, st.entities[i].radius)) {
+                                st.entities[i].x = mx;
+                                st.entities[i].y = my;
+                                st.entities[i].sector = raw find_sector_containing(@(st.sectors), @(st.walls), st.entities[i].sector, mx, my);
+                                st.entities[i].z = st.sectors[st.entities[i].sector => int64].floor_h;
+                            }
+                        }
+
+                        uint32:rv = raw prng_next(@(st.rng));
+                        if ((ek == 1i32) && (dist <= 65536i32)) {
+                            st.player.hp = raw clamp_i32(st.player.hp - 7i32, 1i32, 100i32);
+                            st.player.lucidity = raw clamp_i32(st.player.lucidity - 4i32, 5i32, 100i32);
+                            st.player.hurt_tics = 7i32;
+                            st.entities[i].timer = 24i32;
+                        } else {
+                            if ((ek >= 2i32) && (dist < 655360i32) && ((rv & 31u32) == 0u32)) {
+                                int32:cfx = raw trig_cos(trig, ang);
+                                int32:cfy = raw trig_sin(trig, ang);
+                                drop list_push(@(st.entities), Entity{
+                                    kind: 9i32,
+                                    state: 1i32,
+                                    x: st.entities[i].x + (raw fx_mul(cfx, 19660i32)),
+                                    y: st.entities[i].y + (raw fx_mul(cfy, 19660i32)),
+                                    z: st.entities[i].z + 32768i32,
+                                    vx: raw fx_mul(cfx, 16384i32),
+                                    vy: raw fx_mul(cfy, 16384i32),
+                                    sector: st.entities[i].sector,
+                                    angle: ang,
+                                    hp: 9i32,
+                                    timer: 65i32,
+                                    radius: 10240i32
+                                });
+                                st.entities[i].timer = 28i32;
+                            }
+                        }
+                    }
+                }
+            }
+        }}}
+        i = i + 1i64;
+    }
+    pass NIL;
+};
+
+// Advances the entire game world or active UI screen deterministically by 1 tic (1/35 s).
+pub func:sim_step = NIL(EngineState->:st, TrigTable->:trig, InputCmd:cmd) never fails {
+    // Clamp the move inputs to -128..128 (every input source stays inside it).
+    int32:cmd_fwd = raw clamp_i32(cmd.fwd, -128i32, 128i32);
+    int32:cmd_strafe = raw clamp_i32(cmd.strafe, -128i32, 128i32);
+    st.pending_sfx = 0i32;
+    st.tic = st.tic + 1i32;
+
+    if (st.screen_mode == 0i32) {
+        // MODE_TITLE: Live orbiting preview camera inside St. Jude Rotunda
+        st.mode_tics = st.mode_tics + 1i32;
+        if (st.lucid_flash_tics > 0i32) { st.lucid_flash_tics = st.lucid_flash_tics - 1i32; }
+        if ((st.mode_tics % 120i32) == 75i32) {
+            st.lucid_flash_tics = 8i32;
+            st.pending_sfx = st.pending_sfx | (1i32 << 7i32);
+        }
+        int32:orb_ang = (st.mode_tics * 14i32) & 4095i32;
+        st.player.x = raw fx_mul(raw trig_cos(trig, orb_ang), 163840i32);
+        st.player.y = raw fx_mul(raw trig_sin(trig, orb_ang), 163840i32);
+        st.player.sector = 0i32;
+        st.player.z = 0i32;
+        st.player.eye_z = 45875i32;
+        st.player.angle = (orb_ang + 1536i32) & 4095i32;
+
+        if ((cmd.weapon_req >= 0i32) && (cmd.weapon_req <= 3i32)) {
+            st.level_num = cmd.weapon_req + 1i32;
+        }
+        if (((cmd.buttons & 33u32) != 0u32)) {
+            int32:keep_tic = st.tic;
+            int32:start_lv = raw clamp_i32(st.level_num, 1i32, 4i32);
+            drop load_campaign_level(st, start_lv, true);
+            st.tic = keep_tic;
+            st.screen_mode = 1i32;
+            st.mode_tics = 0i32;
+            st.pending_sfx = st.pending_sfx | (1i32 << 8i32);
+        }
+        pass NIL;
+    }
+
+    if (st.screen_mode == 2i32) {
+        // MODE_INTERMISSION: St. Jude Clinical Case Ledger between wards
+        st.mode_tics = st.mode_tics + 1i32;
+        if ((st.mode_tics >= 6i32) && ((cmd.buttons & 35u32) != 0u32)) {
+            int32:nxt = raw clamp_i32(st.intermission_next, 1i32, 4i32);
+            st.screen_mode = 1i32;
+            st.mode_tics = 0i32;
+            drop load_campaign_level(st, nxt, false);
+            st.pending_sfx = st.pending_sfx | (1i32 << 8i32);
+        }
+        pass NIL;
+    }
+
+    if (st.screen_mode == 3i32) {
+        // MODE_EPILOGUE: Sunlit Certificate of Full Discharge
+        st.mode_tics = st.mode_tics + 1i32;
+        if ((st.mode_tics >= 20i32) && ((cmd.buttons & 32u32) != 0u32)) {
+            int32:keep_t2 = st.tic;
+            drop load_campaign_level(st, 1i32, true);
+            st.tic = keep_t2;
+            st.screen_mode = 0i32;
+            st.mode_tics = 0i32;
+        }
+        pass NIL;
+    }
+
+    // MODE_PLAYING
+    st.level_tic = st.level_tic + 1i32;
+
+    if (st.banner_tics > 0i32)          { st.banner_tics = st.banner_tics - 1i32; }
+    if (st.lucid_flash_tics > 0i32)     { st.lucid_flash_tics = st.lucid_flash_tics - 1i32; }
+    if (st.delusion_spike_tics > 0i32)  { st.delusion_spike_tics = st.delusion_spike_tics - 1i32; }
+    if (st.player.hurt_tics > 0i32)     { st.player.hurt_tics = st.player.hurt_tics - 1i32; }
+    if (st.player.wpn_cooldown > 0i32)  { st.player.wpn_cooldown = st.player.wpn_cooldown - 1i32; }
+    if (st.player.wpn_frame > 0i32)     { st.player.wpn_frame = st.player.wpn_frame - 1i32; }
+    if (st.player.muzzle_light > 0i32) {
+        st.player.muzzle_light = st.player.muzzle_light - 2i32;
+        if (st.player.muzzle_light < 0i32) { st.player.muzzle_light = 0i32; }
+    }
+
+    if (cmd.turn > 12i32) {
+        st.player.turn_glance = 1i32;
+    } else {
+        if (cmd.turn < -12i32) { st.player.turn_glance = -1i32; }
+        else                   { st.player.turn_glance = 0i32; }
+    }
+
+    // Periodic storm lightning Lucid Flash in Acts I & II every 135 tics (~3.8s)!
+    if ((st.awakened == 0i32) && (st.level_num <= 2i32) && ((st.level_tic % 135i32) == 85i32)) {
+        st.lucid_flash_tics = 10i32;
+        st.pending_sfx = st.pending_sfx | (1i32 << 7i32);
+        if (st.banner_tics == 0i32) {
+            st.banner_id = 7i32;
+            st.banner_tics = 55i32;
+        }
+    }
+
+    if ((cmd.buttons & 8u32) != 0u32) {
+        st.automap_on = 1i32 - st.automap_on;
+    }
+    if (((cmd.buttons & 4u32) != 0u32) && (st.awakened == 0i32) && (st.lucid_flash_tics == 0i32) && (st.player.lucidity >= 15i32)) {
+        st.player.lucidity = st.player.lucidity - 10i32;
+        st.lucid_flash_tics = 18i32;
+        st.pending_sfx = st.pending_sfx | (1i32 << 7i32);
+    }
+
+    if ((cmd.weapon_req >= 0i32) && (cmd.weapon_req <= 3i32)) {
+        if (st.awakened == 0i32) {
+            st.player.weapon = cmd.weapon_req;
+        }
+    }
+
+    st.player.angle = (st.player.angle + cmd.turn) & 4095i32;
+    int32:fx = raw trig_cos(trig, st.player.angle);
+    int32:fy = raw trig_sin(trig, st.player.angle);
+    int32:rx = 0i32 - fy;
+    int32:ry = fx;
+
+    int32:move_scale = 110i32;
+    if ((cmd.buttons & 16u32) != 0u32) { move_scale = 156i32; }
+
+    int32:wish_vx = ((cmd_fwd * fx) / 1024i32 * move_scale / 64i32) + ((cmd_strafe * rx) / 1024i32 * move_scale / 64i32);
+    int32:wish_vy = ((cmd_fwd * fy) / 1024i32 * move_scale / 64i32) + ((cmd_strafe * ry) / 1024i32 * move_scale / 64i32);
+    st.player.vx = ((st.player.vx * 3i32) + (wish_vx * 5i32)) / 8i32;
+    st.player.vy = ((st.player.vy * 3i32) + (wish_vy * 5i32)) / 8i32;
+
+    int32:prad = 19660i32;
+    int32:try_x = st.player.x + st.player.vx;
+    if (raw can_occupy_pos(st, st.player.sector, try_x, st.player.y, st.player.z, prad)) {
+        st.player.x = try_x;
+        st.player.sector = raw find_sector_containing(@(st.sectors), @(st.walls), st.player.sector, st.player.x, st.player.y);
+    } else {
+        st.player.vx = 0i32;
+    }
+
+    int32:try_y = st.player.y + st.player.vy;
+    if (raw can_occupy_pos(st, st.player.sector, st.player.x, try_y, st.player.z, prad)) {
+        st.player.y = try_y;
+        st.player.sector = raw find_sector_containing(@(st.sectors), @(st.walls), st.player.sector, st.player.x, st.player.y);
+    } else {
+        st.player.vy = 0i32;
+    }
+
+    int32:sec_fl = st.sectors[st.player.sector => int64].floor_h;
+    if (st.player.z < sec_fl) {
+        st.player.z = st.player.z + ((sec_fl - st.player.z + 1i32) / 2i32);
+    } else {
+        if (st.player.z > sec_fl) {
+            st.player.z = raw max_i32(sec_fl, st.player.z - 8192i32);
+        }
+    }
+    int32:spd_mag = raw fx_hypot(st.player.vx, st.player.vy);
+    if (spd_mag > 1024i32) {
+        st.player.bob_phase = (st.player.bob_phase + 180i32) & 4095i32;
+    }
+    int32:bob_z = raw fx_mul(raw trig_sin(trig, st.player.bob_phase), raw min_i32(spd_mag, 3276i32));
+    st.player.eye_z = st.player.z + 42598i32 + bob_z;
+
+    if ((cmd.buttons & 2u32) != 0u32) {
+        drop trigger_use_ahead(st, trig);
+    }
+    if (((cmd.buttons & 1u32) != 0u32) && (st.player.wpn_cooldown == 0i32)) {
+        drop fire_player_instrument(st, trig);
+    }
+
+    drop update_sectors(st, trig);
+    drop update_entities(st, trig);
+
+    // Check SEC_EXIT_ARCH level progression!
+    if (st.sectors[st.player.sector => int64].special == 5i32) {
+        if (st.level_num < 3i32) {
+            // Unfurl St. Jude Clinical Case Ledger between Wards I->II and II->III
+            st.intermission_next = st.level_num + 1i32;
+            st.screen_mode = 2i32;
+            st.mode_tics = 0i32;
+            st.automap_on = 0i32;
+            st.pending_sfx = st.pending_sfx | (1i32 << 8i32);
+        } else {
+            if (st.level_num == 3i32) {
+                st.pending_sfx = st.pending_sfx | (1i32 << 10i32);
+                drop load_campaign_level(st, 4i32, false);
+            } else {
+                if (st.campaign_complete == 0i32) {
+                    st.campaign_complete = 1i32;
+                    st.screen_mode = 3i32; // MODE_EPILOGUE
+                    st.mode_tics = 0i32;
+                    st.pending_sfx = st.pending_sfx | (1i32 << 10i32);
+                    st.banner_id = 10i32;
+                    st.banner_tics = 250i32;
+                }
+            }
+        }
+    }
+    pass NIL;
+};
+
+// Canonical 64-bit FNV-1a digest of simulation state for lockstep verification.
+pub func:hash_engine_state = uint64(EngineState->:st) never fails {
+    uint64:h = raw fnv1a64_init();
+    h = raw fnv1a64_i32(h, (<-st).screen_mode);
+    h = raw fnv1a64_i32(h, (<-st).mode_tics);
+    h = raw fnv1a64_i32(h, (<-st).level_num);
+    h = raw fnv1a64_i32(h, (<-st).tic);
+    h = raw fnv1a64_i32(h, (<-st).rng =>! int32);
+    h = raw fnv1a64_i32(h, (<-st).lucid_flash_tics);
+    h = raw fnv1a64_i32(h, (<-st).awakened);
+    h = raw fnv1a64_i32(h, (<-st).campaign_complete);
+    h = raw fnv1a64_i32(h, (<-st).foes_dissolved);
+    h = raw fnv1a64_i32(h, (<-st).secrets_found);
+    h = raw fnv1a64_i32(h, (<-st).journals_read);
+    h = raw fnv1a64_i32(h, (<-st).player.x);
+    h = raw fnv1a64_i32(h, (<-st).player.y);
+    h = raw fnv1a64_i32(h, (<-st).player.z);
+    h = raw fnv1a64_i32(h, (<-st).player.eye_z);
+    h = raw fnv1a64_i32(h, (<-st).player.angle);
+    h = raw fnv1a64_i32(h, (<-st).player.sector);
+    h = raw fnv1a64_i32(h, (<-st).player.hp);
+    h = raw fnv1a64_i32(h, (<-st).player.lucidity);
+    h = raw fnv1a64_i32(h, (<-st).player.oil);
+    h = raw fnv1a64_i32(h, (<-st).player.weapon);
+    h = raw fnv1a64_i32(h, (<-st).player.muzzle_light);
+    int64:si = 0i64;
+    while (si < (<-st).sectors.count) decreases ((<-st).sectors.count - si) {
+        h = raw fnv1a64_i32(h, (<-st).sectors[si].floor_h);
+        h = raw fnv1a64_i32(h, (<-st).sectors[si].ceil_h);
+        h = raw fnv1a64_i32(h, (<-st).sectors[si].active);
+        si = si + 1i64;
+    }
+    int64:ei = 0i64;
+    while (ei < (<-st).entities.count) decreases ((<-st).entities.count - ei) {
+        h = raw fnv1a64_i32(h, (<-st).entities[ei].kind);
+        h = raw fnv1a64_i32(h, (<-st).entities[ei].state);
+        h = raw fnv1a64_i32(h, (<-st).entities[ei].x);
+        h = raw fnv1a64_i32(h, (<-st).entities[ei].y);
+        h = raw fnv1a64_i32(h, (<-st).entities[ei].hp);
+        ei = ei + 1i64;
+    }
+    pass h;
+};

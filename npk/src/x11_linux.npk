@@ -1,0 +1,1279 @@
+// x11_linux.npk — Zero-Dependency Linux Raw X11 + MIT-SHM + Mouse-Look/WarpPointer Client, PCM Pipe & PPM/WAV Exporters
+// Part of noom v1.1 ("The Quiet Ward — Director's Cut") — Apache-2.0
+// 100% `--extra-picky=no-wildx` Nitpick using direct x86_64 Linux syscalls (`sys(...)`); zero libX11, zero SDL2!
+
+mod:x11_linux;
+
+use "../lib/nsys.npk".*;
+use "./fixed_math.npk".*;
+use "./world_types.npk".*;
+
+// Linux x86_64 syscall numbers
+func:SYS_READ = int64() never fails          { pass 0i64; };
+func:SYS_WRITE = int64() never fails         { pass 1i64; };
+func:SYS_CLOSE = int64() never fails         { pass 3i64; };
+func:SYS_FSTAT = int64() never fails         { pass 5i64; };
+func:SYS_POLL = int64() never fails          { pass 7i64; };
+func:SYS_SHMGET = int64() never fails        { pass 29i64; };
+func:SYS_SHMAT = int64() never fails         { pass 30i64; };
+func:SYS_SHMCTL = int64() never fails        { pass 31i64; };
+func:SYS_NANOSLEEP = int64() never fails     { pass 35i64; };
+func:SYS_SOCKET = int64() never fails        { pass 41i64; };
+func:SYS_CONNECT = int64() never fails       { pass 42i64; };
+func:SYS_SENDTO = int64() never fails        { pass 44i64; };
+func:SYS_SHMDT = int64() never fails         { pass 67i64; };
+func:SYS_CLOCK_GETTIME = int64() never fails { pass 228i64; };
+
+pub struct:X11Client = {
+    bool:connected;
+    bool:should_quit;
+    bool:use_shm;
+    bool:mouse_grabbed;
+    int64:sock_fd;
+    int32:scale;
+    int32:win_w;
+    int32:win_h;
+    uint32:wid;
+    uint32:gcid;
+    uint32:shmseg;
+    uint32:blank_cursor;
+    int64:shmid;
+    wild int8->:shm_ptr;
+    uint8:root_depth;
+    uint8:shm_opcode;
+    int32:max_req_words;
+    uint32:atom_wm_delete;
+    List<uint8>:keys;      // 256 Linux X11 hardware keycodes
+    uint8:mouse_btns;      // bit0=LMB, bit1=MMB, bit2=RMB
+    int32:mouse_dx_accum;
+    int32:wheel_delta;
+    bool:has_last_mouse;
+    int32:last_mouse_x;
+    bool:ignore_warp_event;
+    bool:prev_tab;
+    bool:prev_lucid;
+    bool:prev_use;
+    bool:prev_start;
+    bool:prev_mgrab;
+    bool:prev_rmb;
+    bool:prev_mmb;
+};
+
+pub struct:AudioPipe = {
+    string:fifo_path;
+    int64:pipe_fd;
+};
+
+pub func:monotonic_usec = int64() never fails {
+    wild int8->:ts = calloc(1i64, 16i64);
+    defer { dalloc(ts); }
+    Result<int64>:r = sys(raw SYS_CLOCK_GETTIME(), 1i64, ts);
+    if (r.is_error) { pass 0i64; }
+    int64:sec = <-(#ptr_add<int64>(ts, 0i64));
+    int64:nsec = <-(#ptr_add<int64>(ts, 1i64));
+    pass ((sec * 1000000i64) + (nsec / 1000i64));
+};
+
+pub func:sleep_usec = NIL(int64:usec) never fails {
+    if (usec <= 0i64) { pass NIL; }
+    wild int8->:ts = calloc(1i64, 16i64);
+    defer { dalloc(ts); }
+    wild int64->:ts0 = #ptr_add<int64>(ts, 0i64);
+    (<-ts0) = usec / 1000000i64;
+    wild int64->:ts1 = #ptr_add<int64>(ts, 1i64);
+    (<-ts1) = (usec % 1000000i64) * 1000i64;
+    Result<int64>:r = sys(raw SYS_NANOSLEEP(), ts, 0i64); if (r.is_error) { }
+    pass NIL;
+};
+
+pub func:linux_getenv = string(string:key) never fails {
+    Result<cstring>:cp = to_cstring("/proc/self/environ");
+    if (cp.is_error) { pass ""; }
+    cstring:p = move(cp.value);
+    uint8->:pp = p.ptr =>! uint8->;
+    int32:ofl = (O_RDONLY | O_CLOEXEC) => int32;
+    Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, ofl, 0i64);
+    if (rf.is_error) { pass ""; }
+    int64:fdn = rf.value;
+    wild int8->:buf = calloc(1i64, 32768i64);
+    defer { dalloc(buf); }
+    int64:tot = 0i64;
+    int32:guard = 16i32;
+    while ((tot < 32767i64) && (guard > 0i32)) decreases guard {
+        int64:got = sys(raw SYS_READ(), fdn, #ptr_add<int8>(buf, tot), 32767i64 - tot) ?| -1i64;
+        if (got <= 0i64) { break; }
+        tot = tot + got;
+        guard = guard - 1i32;
+    }
+    Result<int64>:rc = sys(raw SYS_CLOSE(), fdn); if (rc.is_error) { }
+
+    fixed uint8[]:kb = string_bytes(key);
+    int64:i = 0i64;
+    while (i < tot) decreases (tot - i) {
+        int64:st = i;
+        while ((i < tot) && (buf[i] != 0i8)) decreases (tot - i) {
+            i = i + 1i64;
+        }
+        int64:elen = i - st;
+        if (elen > kb.len) {
+            if ((buf[st + kb.len] =>! uint8) == 61u8) {
+                bool:match = true;
+                int64:k = 0i64;
+                while (k < kb.len) decreases (kb.len - k) {
+                    if ((buf[st + k] =>! uint8) != kb[k]) {
+                        match = false;
+                        break;
+                    }
+                    k = k + 1i64;
+                }
+                if (match) {
+                    int64:voff = st + kb.len + 1i64;
+                    int64:vlen = elen - kb.len - 1i64;
+                    pass string_concat(string_from_bytes(#ptr_add<int8>(buf, voff), vlen), "");
+                }
+            }
+        }
+        if (i < tot) {
+            i = i + 1i64;
+        }
+    }
+    pass "";
+};
+
+func:put_u16_le = NIL(wild int8->:b, int64:off, int32:v) never fails {
+    uint32:u = v =>! uint32;
+    b[off]        = ((u & 255u32) =>! uint8) =>! int8;
+    b[off + 1i64] = (((u >> 8u32) & 255u32) =>! uint8) =>! int8;
+    pass NIL;
+};
+
+func:put_u32_le = NIL(wild int8->:b, int64:off, uint32:u) never fails {
+    b[off]        = ((u & 255u32) =>! uint8) =>! int8;
+    b[off + 1i64] = (((u >>  8u32) & 255u32) =>! uint8) =>! int8;
+    b[off + 2i64] = (((u >> 16u32) & 255u32) =>! uint8) =>! int8;
+    b[off + 3i64] = (((u >> 24u32) & 255u32) =>! uint8) =>! int8;
+    pass NIL;
+};
+
+func:get_u16_le = int32(wild int8->:b, int64:off) never fails {
+    uint32:b0 = (b[off] =>! uint8) => uint32;
+    uint32:b1 = (b[off + 1i64] =>! uint8) => uint32;
+    pass ((b0 | (b1 << 8u32)) =>! int32);
+};
+
+func:get_i16_le = int32(wild int8->:b, int64:off) never fails {
+    int32:u = raw get_u16_le(b, off);
+    if (u >= 32768i32) { pass (u - 65536i32); }
+    pass u;
+};
+
+func:get_u16_be = int32(wild int8->:b, int64:off) never fails {
+    uint32:b0 = (b[off] =>! uint8) => uint32;
+    uint32:b1 = (b[off + 1i64] =>! uint8) => uint32;
+    pass (((b0 << 8u32) | b1) =>! int32);
+};
+
+func:get_u32_le = uint32(wild int8->:b, int64:off) never fails {
+    uint32:b0 = (b[off] =>! uint8) => uint32;
+    uint32:b1 = (b[off + 1i64] =>! uint8) => uint32;
+    uint32:b2 = (b[off + 2i64] =>! uint8) => uint32;
+    uint32:b3 = (b[off + 3i64] =>! uint8) => uint32;
+    pass (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32));
+};
+
+func:sock_write_all = bool(int64:fdn, wild int8->:buf, int64:n) never fails {
+    int64:off = 0i64;
+    int64:guard = n + 64i64;
+    while ((off < n) && (guard > 0i64)) decreases guard {
+        int64:sent = sys(raw SYS_SENDTO(), fdn, #ptr_add<int8>(buf, off), n - off, raw MSG_NOSIGNAL(), 0i64, 0i64) ?| -1i64;
+        if (sent <= 0i64) {
+            pass false;
+        }
+        off = off + sent;
+        guard = guard - 1i64;
+    }
+    pass (off == n);
+};
+
+func:sock_read_exact = bool(int64:fdn, wild int8->:buf, int64:n) never fails {
+    int64:off = 0i64;
+    int64:guard = n + 128i64;
+    while ((off < n) && (guard > 0i64)) decreases guard {
+        int64:got = sys(raw SYS_READ(), fdn, #ptr_add<int8>(buf, off), n - off) ?| -1i64;
+        if (got <= 0i64) {
+            pass false;
+        }
+        off = off + got;
+        guard = guard - 1i64;
+    }
+    pass (off == n);
+};
+
+func:x11_warp_pointer_center = NIL(X11Client->:xc) never fails {
+    if (xc.sock_fd < 0i64) { pass NIL; }
+    int32:cx = xc.win_w / 2i32;
+    int32:cy = xc.win_h / 2i32;
+    wild int8->:wp = calloc(1i64, 24i64);
+    defer { dalloc(wp); }
+    wp[0i64] = 41i8; // WarpPointer
+    wp[1i64] = 0i8;
+    drop put_u16_le(wp, 2i64, 6i32);
+    drop put_u32_le(wp, 4i64, 0u32); // src_window = None
+    drop put_u32_le(wp, 8i64, xc.wid); // dst_window
+    drop put_u16_le(wp, 20i64, cx);
+    drop put_u16_le(wp, 22i64, cy);
+    discard(raw sock_write_all(xc.sock_fd, wp, 24i64));
+    xc.ignore_warp_event = true;
+    xc.last_mouse_x = cx;
+    xc.has_last_mouse = true;
+    pass NIL;
+};
+
+func:x11_set_mouse_grab = NIL(X11Client->:xc, bool:grab) never fails {
+    xc.mouse_grabbed = grab;
+    if (xc.sock_fd < 0i64) { pass NIL; }
+    wild int8->:cwa = calloc(1i64, 16i64);
+    defer { dalloc(cwa); }
+    cwa[0i64] = 2i8; // ChangeWindowAttributes
+    cwa[1i64] = 0i8;
+    drop put_u16_le(cwa, 2i64, 4i32);
+    drop put_u32_le(cwa, 4i64, xc.wid);
+    drop put_u32_le(cwa, 8i64, 16384u32); // CWCursor (0x4000)
+    uint32:cid = 0u32;
+    if (grab) { cid = xc.blank_cursor; }
+    drop put_u32_le(cwa, 12i64, cid);
+    discard(raw sock_write_all(xc.sock_fd, cwa, 16i64));
+    if (grab) {
+        drop x11_warp_pointer_center(xc);
+    }
+    pass NIL;
+};
+
+func:read_xauth_cookie = List<uint8>(string:disp_str) never fails {
+    List<uint8>:cookie = raw list_init::<uint8>(16i64);
+    string:xa = raw linux_getenv("XAUTHORITY");
+    if (xa.len == 0i64) {
+        string:hm = raw linux_getenv("HOME");
+        if (hm.len == 0i64) { pass cookie; }
+        xa = string_concat(hm, "/.Xauthority");
+    }
+    Result<cstring>:cp = to_cstring(xa);
+    if (cp.is_error) { pass cookie; }
+    cstring:p = move(cp.value);
+    uint8->:pp = p.ptr =>! uint8->;
+    Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, (O_RDONLY | O_CLOEXEC) => int32, 0i64);
+    if (rf.is_error) { pass cookie; }
+    int64:fdn = rf.value;
+    wild int8->:buf = calloc(1i64, 16384i64);
+    defer { dalloc(buf); }
+    int64:n = sys(raw SYS_READ(), fdn, buf, 16384i64) ?| -1i64;
+    Result<int64>:rc = sys(raw SYS_CLOSE(), fdn); if (rc.is_error) { }
+    if (n <= 0i64) { pass cookie; }
+
+    int64:pos = 0i64;
+    int32:guard = 256i32;
+    while (((pos + 10i64) <= n) && (guard > 0i32)) decreases guard {
+        guard = guard - 1i32;
+        pos = pos + 2i64;
+        int64:alen = (raw get_u16_be(buf, pos)) => int64;
+        pos = pos + 2i64 + alen;
+        if ((pos + 2i64) > n) { break; }
+        int64:nlen = (raw get_u16_be(buf, pos)) => int64;
+        pos = pos + 2i64;
+        if ((pos + nlen + 2i64) > n) { break; }
+        string:num_s = string_concat(string_from_bytes(#ptr_add<int8>(buf, pos), nlen), "");
+        pos = pos + nlen;
+        int64:mlen = (raw get_u16_be(buf, pos)) => int64;
+        pos = pos + 2i64;
+        if ((pos + mlen + 2i64) > n) { break; }
+        string:mname = string_concat(string_from_bytes(#ptr_add<int8>(buf, pos), mlen), "");
+        pos = pos + mlen;
+        int64:dlen = (raw get_u16_be(buf, pos)) => int64;
+        pos = pos + 2i64;
+        if ((pos + dlen) > n) { break; }
+
+        if (string_equals(mname, "MIT-MAGIC-COOKIE-1") && (dlen == 16i64)) {
+            if ((nlen == 0i64) || string_equals(num_s, disp_str)) {
+                int64:ci = 0i64;
+                while (ci < 16i64) decreases (16i64 - ci) {
+                    drop list_push(@cookie, buf[pos + ci] =>! uint8);
+                    ci = ci + 1i64;
+                }
+                pass cookie;
+            }
+        }
+        pos = pos + dlen;
+    }
+    pass cookie;
+};
+
+func:parse_display_number = string(string:disp) never fails {
+    fixed uint8[]:b = string_bytes(disp);
+    int64:colon = -1i64;
+    int64:i = 0i64;
+    while (i < b.len) decreases (b.len - i) {
+        if (b[i] == 58u8) { colon = i; break; }
+        i = i + 1i64;
+    }
+    if (colon < 0i64) { pass "0"; }
+    string:out = "";
+    int64:j = colon + 1i64;
+    fixed string[10]:DIG = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    while (j < b.len) decreases (b.len - j) {
+        uint8:c = b[j];
+        if ((c >= 48u8) && (c <= 57u8)) {
+            out = string_concat(out, DIG[(c - 48u8) => int64]);
+        } else {
+            break;
+        }
+        j = j + 1i64;
+    }
+    if (out.len == 0i64) { pass "0"; }
+    pass out;
+};
+
+func:handle_x11_event = NIL(X11Client->:xc, wild int8->:ev) never fails {
+    uint8:etype = (ev[0i64] =>! uint8) & 127u8;
+    uint8:detail = ev[1i64] =>! uint8;
+    if (etype == 2u8) {
+        xc.keys[detail => int64] = 1u8;
+        if ((detail == 9u8) || ((detail == 24u8) && (xc.keys[50i64] != 0u8))) {
+            xc.should_quit = true;
+        }
+    } else {
+    if (etype == 3u8) {
+        xc.keys[detail => int64] = 0u8;
+    } else {
+    if (etype == 4u8) {
+        // ButtonPress (1=LMB, 2=MMB, 3=RMB, 4=WheelUp, 5=WheelDown)
+        if (detail == 1u8) { xc.mouse_btns = xc.mouse_btns | 1u8; }
+        if (detail == 2u8) { xc.mouse_btns = xc.mouse_btns | 2u8; }
+        if (detail == 3u8) { xc.mouse_btns = xc.mouse_btns | 4u8; }
+        if (detail == 4u8) { xc.wheel_delta = xc.wheel_delta + 1i32; }
+        if (detail == 5u8) { xc.wheel_delta = xc.wheel_delta - 1i32; }
+    } else {
+    if (etype == 5u8) {
+        // ButtonRelease
+        if (detail == 1u8) { xc.mouse_btns = xc.mouse_btns & 254u8; }
+        if (detail == 2u8) { xc.mouse_btns = xc.mouse_btns & 253u8; }
+        if (detail == 3u8) { xc.mouse_btns = xc.mouse_btns & 251u8; }
+    } else {
+    if (etype == 6u8) {
+        // MotionNotify (event_x at byte 24, event_y at byte 26)
+        int32:ex = raw get_i16_le(ev, 24i64);
+        int32:ey = raw get_i16_le(ev, 26i64);
+        int32:cx = xc.win_w / 2i32;
+        int32:cy = xc.win_h / 2i32;
+        if (xc.mouse_grabbed) {
+            if (xc.ignore_warp_event && (ex == cx) && (ey == cy)) {
+                xc.ignore_warp_event = false;
+            } else {
+                xc.mouse_dx_accum = xc.mouse_dx_accum + (ex - cx);
+                xc.last_mouse_x = cx;
+                xc.has_last_mouse = true;
+            }
+        } else {
+            if (xc.has_last_mouse) {
+                xc.mouse_dx_accum = xc.mouse_dx_accum + (raw clamp_i32(ex - xc.last_mouse_x, -120i32, 120i32));
+            }
+            xc.last_mouse_x = ex;
+            xc.has_last_mouse = true;
+        }
+    } else {
+    if (etype == 17u8) {
+        xc.should_quit = true;
+    } else {
+    if (etype == 33u8) {
+        uint32:d0 = raw get_u32_le(ev, 12i64);
+        if ((xc.atom_wm_delete != 0u32) && (d0 == xc.atom_wm_delete)) {
+            xc.should_quit = true;
+        }
+    }}}}}}}
+    pass NIL;
+};
+
+func:x11_wait_reply = bool(X11Client->:xc, wild int8->:rep_out) never fails {
+    int32:guard = 256i32;
+    while (guard > 0i32) decreases guard {
+        guard = guard - 1i32;
+        if (!(raw sock_read_exact(xc.sock_fd, rep_out, 32i64))) {
+            pass false;
+        }
+        uint8:kind = rep_out[0i64] =>! uint8;
+        if (kind == 1u8) {
+            uint32:extra_w = raw get_u32_le(rep_out, 4i64);
+            if ((extra_w > 0u32) && (extra_w < 16384u32)) {
+                int64:eb = (extra_w => int64) * 4i64;
+                wild int8->:sink = alloc(eb);
+                discard(raw sock_read_exact(xc.sock_fd, sink, eb));
+                dalloc(sink);
+            }
+            pass true;
+        }
+        if (kind == 0u8) {
+            pass false;
+        }
+        drop handle_x11_event(xc, rep_out);
+    }
+    pass false;
+};
+
+func:x11_intern_atom = uint32(X11Client->:xc, string:name) never fails {
+    fixed uint8[]:nb = string_bytes(name);
+    int64:nlen = nb.len;
+    int64:pad = ((nlen + 3i64) / 4i64) * 4i64;
+    int64:tot = 8i64 + pad;
+    wild int8->:req = calloc(1i64, tot);
+    defer { dalloc(req); }
+    req[0i64] = 16i8;
+    req[1i64] = 0i8;
+    drop put_u16_le(req, 2i64, (tot / 4i64) =>! int32);
+    drop put_u16_le(req, 4i64, nlen =>! int32);
+    int64:i = 0i64;
+    while (i < nlen) decreases (nlen - i) {
+        req[8i64 + i] = nb[i] =>! int8;
+        i = i + 1i64;
+    }
+    if (!(raw sock_write_all(xc.sock_fd, req, tot))) { pass 0u32; }
+    wild int8->:rep = calloc(1i64, 32i64);
+    defer { dalloc(rep); }
+    if (!(raw x11_wait_reply(xc, rep))) { pass 0u32; }
+    pass (raw get_u32_le(rep, 8i64));
+};
+
+pub func:x11_connect_window = X11Client(int32:req_scale, string:title, bool:grab_mouse) never fails {
+    int32:sc = raw clamp_i32(req_scale, 1i32, 4i32);
+    int32:ww = 320i32 * sc;
+    int32:wh = 200i32 * sc;
+    List<uint8>:ks = raw list_init::<uint8>(256i64);
+    int32:ki = 0i32;
+    while (ki < 256i32) decreases (256i32 - ki) {
+        drop list_push(@ks, 0u8);
+        ki = ki + 1i32;
+    }
+    X11Client:xc = X11Client{
+        connected: false,
+        should_quit: false,
+        use_shm: false,
+        mouse_grabbed: false,
+        sock_fd: -1i64,
+        scale: sc,
+        win_w: ww,
+        win_h: wh,
+        wid: 0u32,
+        gcid: 0u32,
+        shmseg: 0u32,
+        blank_cursor: 0u32,
+        shmid: -1i64,
+        shm_ptr: #wild_ptr<int8>(0i64),
+        root_depth: 24u8,
+        shm_opcode: 0u8,
+        max_req_words: 16384i32,
+        atom_wm_delete: 0u32,
+        keys: move(ks),
+        mouse_btns: 0u8,
+        mouse_dx_accum: 0i32,
+        wheel_delta: 0i32,
+        has_last_mouse: false,
+        last_mouse_x: ww / 2i32,
+        ignore_warp_event: false,
+        prev_tab: false,
+        prev_lucid: false,
+        prev_use: false,
+        prev_start: false,
+        prev_mgrab: false,
+        prev_rmb: false,
+        prev_mmb: false
+    };
+
+    string:disp = raw linux_getenv("DISPLAY");
+    string:sock_override = raw linux_getenv("NOOM_X11_SOCK");
+    if ((disp.len == 0i64) && (sock_override.len == 0i64)) {
+        pass xc;
+    }
+    string:dnum = raw parse_display_number(disp);
+    string:spath = string_concat("/tmp/.X11-unix/X", dnum);
+    if (sock_override.len > 0i64) {
+        spath = string_concat(sock_override, "");
+    }
+    fixed uint8[]:spb = string_bytes(spath);
+    if ((spb.len == 0i64) || (spb.len > 107i64)) {
+        pass xc;
+    }
+
+    Result<int64>:rs = sys(raw SYS_SOCKET(), raw AF_UNIX(), raw SOCK_STREAM() | raw SOCK_CLOEXEC(), 0i64);
+    if (rs.is_error) { pass xc; }
+    int64:sfd = rs.value;
+
+    wild int8->:sa = calloc(1i64, 110i64);
+    drop put_u16_le(sa, 0i64, 1i32);
+    int64:pi = 0i64;
+    while (pi < spb.len) decreases (spb.len - pi) {
+        sa[2i64 + pi] = spb[pi] =>! int8;
+        pi = pi + 1i64;
+    }
+    Result<int64>:rcn = sys(raw SYS_CONNECT(), sfd, sa, 2i64 + spb.len + 1i64);
+    dalloc(sa);
+    if (rcn.is_error) {
+        Result<int64>:rcl = sys(raw SYS_CLOSE(), sfd); if (rcl.is_error) { }
+        pass xc;
+    }
+
+    List<uint8>:cookie = raw read_xauth_cookie(dnum);
+    string:aname = "";
+    if (cookie.count == 16i64) {
+        aname = "MIT-MAGIC-COOKIE-1";
+    }
+    fixed uint8[]:anb = string_bytes(aname);
+    int64:an_pad = ((anb.len + 3i64) / 4i64) * 4i64;
+    int64:ad_pad = ((cookie.count + 3i64) / 4i64) * 4i64;
+    int64:hs_len = 12i64 + an_pad + ad_pad;
+    wild int8->:hs = calloc(1i64, hs_len);
+    hs[0i64] = 108i8;
+    drop put_u16_le(hs, 2i64, 11i32);
+    drop put_u16_le(hs, 4i64, 0i32);
+    drop put_u16_le(hs, 6i64, anb.len =>! int32);
+    drop put_u16_le(hs, 8i64, cookie.count =>! int32);
+    int64:ai = 0i64;
+    while (ai < anb.len) decreases (anb.len - ai) {
+        hs[12i64 + ai] = anb[ai] =>! int8;
+        ai = ai + 1i64;
+    }
+    int64:di = 0i64;
+    while (di < cookie.count) decreases (cookie.count - di) {
+        hs[12i64 + an_pad + di] = cookie[di] =>! int8;
+        di = di + 1i64;
+    }
+    bool:hs_ok = raw sock_write_all(sfd, hs, hs_len);
+    dalloc(hs);
+    if (!hs_ok) {
+        Result<int64>:rcl2 = sys(raw SYS_CLOSE(), sfd); if (rcl2.is_error) { }
+        pass xc;
+    }
+
+    wild int8->:shdr = calloc(1i64, 8i64);
+    bool:rh_ok = raw sock_read_exact(sfd, shdr, 8i64);
+    uint8:s_status = shdr[0i64] =>! uint8;
+    int32:add_words = raw get_u16_le(shdr, 6i64);
+    dalloc(shdr);
+    if ((!rh_ok) || (s_status != 1u8) || (add_words < 10i32) || (add_words > 65535i32)) {
+        Result<int64>:rcl3 = sys(raw SYS_CLOSE(), sfd); if (rcl3.is_error) { }
+        pass xc;
+    }
+
+    int64:blen = (add_words => int64) * 4i64;
+    wild int8->:sbody = calloc(1i64, blen);
+    if (!(raw sock_read_exact(sfd, sbody, blen))) {
+        dalloc(sbody);
+        Result<int64>:rcl4 = sys(raw SYS_CLOSE(), sfd); if (rcl4.is_error) { }
+        pass xc;
+    }
+
+    uint32:res_base = raw get_u32_le(sbody, 4i64);
+    uint32:res_mask = raw get_u32_le(sbody, 8i64);
+    int32:vlen = raw get_u16_le(sbody, 16i64);
+    int32:max_req = raw get_u16_le(sbody, 18i64);
+    int32:nfmt = (sbody[21i64] =>! uint8) => int32;
+    int64:scr_off = 32i64 + ((((vlen + 3i32) / 4i32) * 4i32) => int64) + ((nfmt => int64) * 8i64);
+    if ((scr_off + 40i64) > blen) {
+        dalloc(sbody);
+        Result<int64>:rcl5 = sys(raw SYS_CLOSE(), sfd); if (rcl5.is_error) { }
+        pass xc;
+    }
+    uint32:root_win = raw get_u32_le(sbody, scr_off);
+    uint32:black_px = raw get_u32_le(sbody, scr_off + 12i64);
+    uint32:root_vis = raw get_u32_le(sbody, scr_off + 32i64);
+    uint8:rdepth = sbody[scr_off + 38i64] =>! uint8;
+    dalloc(sbody);
+
+    if (max_req <= 64i32) { max_req = 16384i32; }
+    uint32:step = 1u32;
+    if (res_mask != 0u32) {
+        step = res_mask & ((res_mask ^ 4294967295u32) + 1u32);
+        if (step == 0u32) { step = 1u32; }
+    }
+    xc.sock_fd = sfd;
+    xc.root_depth = rdepth;
+    xc.max_req_words = max_req;
+    xc.wid          = res_base + step;
+    xc.gcid         = res_base + (step * 2u32);
+    xc.shmseg       = res_base + (step * 3u32);
+    uint32:pix_1x1  = res_base + (step * 4u32);
+    uint32:tmp_gc   = res_base + (step * 5u32);
+    xc.blank_cursor = res_base + (step * 6u32);
+
+    // CreateWindow (40B) + CreateGC (16B) + 1x1 Transparent Blank Cursor (104B) = 160 bytes
+    wild int8->:cw = calloc(1i64, 160i64);
+    cw[0i64] = 1i8;
+    cw[1i64] = rdepth =>! int8;
+    drop put_u16_le(cw, 2i64, 10i32);
+    drop put_u32_le(cw, 4i64, xc.wid);
+    drop put_u32_le(cw, 8i64, root_win);
+    drop put_u16_le(cw, 12i64, 60i32);
+    drop put_u16_le(cw, 14i64, 60i32);
+    drop put_u16_le(cw, 16i64, ww);
+    drop put_u16_le(cw, 18i64, wh);
+    drop put_u16_le(cw, 20i64, 0i32);
+    drop put_u16_le(cw, 22i64, 1i32);
+    drop put_u32_le(cw, 24i64, root_vis);
+    drop put_u32_le(cw, 28i64, 2050u32); // CWBackPixel | CWEventMask
+    drop put_u32_le(cw, 32i64, black_px);
+    // KeyPress | KeyRelease | ButtonPress | ButtonRelease | PointerMotion | Exposure | StructureNotify (0x2804F)
+    drop put_u32_le(cw, 36i64, 163919u32);
+
+    cw[40i64] = 55i8; // CreateGC
+    drop put_u16_le(cw, 42i64, 4i32);
+    drop put_u32_le(cw, 44i64, xc.gcid);
+    drop put_u32_le(cw, 48i64, xc.wid);
+    drop put_u32_le(cw, 52i64, 0u32);
+
+    // 1x1 depth-1 cleared pixmap + CreateCursor for hidden mouse-look cursor
+    cw[56i64] = 53i8; // CreatePixmap
+    cw[57i64] = 1i8;  // depth = 1
+    drop put_u16_le(cw, 58i64, 4i32);
+    drop put_u32_le(cw, 60i64, pix_1x1);
+    drop put_u32_le(cw, 64i64, xc.wid);
+    drop put_u16_le(cw, 68i64, 1i32);
+    drop put_u16_le(cw, 70i64, 1i32);
+
+    cw[72i64] = 55i8; // CreateGC (tmp_gc, fg=0)
+    drop put_u16_le(cw, 74i64, 5i32);
+    drop put_u32_le(cw, 76i64, tmp_gc);
+    drop put_u32_le(cw, 80i64, pix_1x1);
+    drop put_u32_le(cw, 84i64, 4u32); // GCForeground
+    drop put_u32_le(cw, 88i64, 0u32);
+
+    cw[92i64] = 70i8; // PolyFillRectangle (clear 1x1 mask to 0 = fully transparent)
+    drop put_u16_le(cw, 94i64, 5i32);
+    drop put_u32_le(cw, 96i64, pix_1x1);
+    drop put_u32_le(cw, 100i64, tmp_gc);
+    drop put_u16_le(cw, 104i64, 0i32);
+    drop put_u16_le(cw, 106i64, 0i32);
+    drop put_u16_le(cw, 108i64, 1i32);
+    drop put_u16_le(cw, 110i64, 1i32);
+
+    cw[112i64] = 60i8; // FreeGC
+    drop put_u16_le(cw, 114i64, 2i32);
+    drop put_u32_le(cw, 116i64, tmp_gc);
+
+    cw[120i64] = 93i8; // CreateCursor
+    drop put_u16_le(cw, 122i64, 8i32);
+    drop put_u32_le(cw, 124i64, xc.blank_cursor);
+    drop put_u32_le(cw, 128i64, pix_1x1);
+    drop put_u32_le(cw, 132i64, pix_1x1);
+
+    cw[152i64] = 54i8; // FreePixmap
+    drop put_u16_le(cw, 154i64, 2i32);
+    drop put_u32_le(cw, 156i64, pix_1x1);
+
+    bool:cw_ok = raw sock_write_all(sfd, cw, 160i64);
+    dalloc(cw);
+    if (!cw_ok) {
+        Result<int64>:rcl6 = sys(raw SYS_CLOSE(), sfd); if (rcl6.is_error) { }
+        xc.sock_fd = -1i64;
+        pass xc;
+    }
+
+    fixed uint8[]:tb = string_bytes(title);
+    int64:tpad = ((tb.len + 3i64) / 4i64) * 4i64;
+    wild int8->:cp_name = calloc(1i64, 24i64 + tpad);
+    cp_name[0i64] = 18i8;
+    cp_name[1i64] = 0i8;
+    drop put_u16_le(cp_name, 2i64, ((24i64 + tpad) / 4i64) =>! int32);
+    drop put_u32_le(cp_name, 4i64, xc.wid);
+    drop put_u32_le(cp_name, 8i64, 39u32);
+    drop put_u32_le(cp_name, 12i64, 31u32);
+    cp_name[16i64] = 8i8;
+    drop put_u32_le(cp_name, 20i64, tb.len =>! uint32);
+    int64:ti = 0i64;
+    while (ti < tb.len) decreases (tb.len - ti) {
+        cp_name[24i64 + ti] = tb[ti] =>! int8;
+        ti = ti + 1i64;
+    }
+    discard(raw sock_write_all(sfd, cp_name, 24i64 + tpad));
+    dalloc(cp_name);
+
+    uint32:atom_prot = raw x11_intern_atom(@xc, "WM_PROTOCOLS");
+    uint32:atom_del = raw x11_intern_atom(@xc, "WM_DELETE_WINDOW");
+    xc.atom_wm_delete = atom_del;
+    if ((atom_prot != 0u32) && (atom_del != 0u32)) {
+        wild int8->:cp_del = calloc(1i64, 28i64);
+        cp_del[0i64] = 18i8;
+        cp_del[1i64] = 0i8;
+        drop put_u16_le(cp_del, 2i64, 7i32);
+        drop put_u32_le(cp_del, 4i64, xc.wid);
+        drop put_u32_le(cp_del, 8i64, atom_prot);
+        drop put_u32_le(cp_del, 12i64, 4u32);
+        cp_del[16i64] = 32i8;
+        drop put_u32_le(cp_del, 20i64, 1u32);
+        drop put_u32_le(cp_del, 24i64, atom_del);
+        discard(raw sock_write_all(sfd, cp_del, 28i64));
+        dalloc(cp_del);
+    }
+
+    string:no_shm = raw linux_getenv("NOOM_DISABLE_SHM");
+    if (!string_equals(no_shm, "1")) {
+        wild int8->:qe = calloc(1i64, 16i64);
+        qe[0i64] = 98i8;
+        drop put_u16_le(qe, 2i64, 4i32);
+        drop put_u16_le(qe, 4i64, 7i32);
+        qe[8i64]  = 77i8;
+        qe[9i64]  = 73i8;
+        qe[10i64] = 84i8;
+        qe[11i64] = 45i8;
+        qe[12i64] = 83i8;
+        qe[13i64] = 72i8;
+        qe[14i64] = 77i8;
+        if (raw sock_write_all(sfd, qe, 16i64)) {
+            wild int8->:qrep = calloc(1i64, 32i64);
+            if (raw x11_wait_reply(@xc, qrep)) {
+                if ((qrep[8i64] =>! uint8) != 0u8) {
+                    xc.shm_opcode = qrep[9i64] =>! uint8;
+                }
+            }
+            dalloc(qrep);
+        }
+        dalloc(qe);
+    }
+
+    if (xc.shm_opcode != 0u8) {
+        int64:fb_bytes = (ww => int64) * (wh => int64) * 4i64;
+        Result<int64>:rshm = sys(raw SYS_SHMGET(), 0i64, fb_bytes, 896i64);
+        if (!rshm.is_error) {
+            int64:sid = rshm.value;
+            int64:at_addr = sys(raw SYS_SHMAT(), sid, 0i64, 0i64) ?| -1i64;
+            if (at_addr > 0i64) {
+                wild int8->:sptr = #wild_ptr<int8>(at_addr);
+                wild int8->:at_req = calloc(1i64, 20i64);
+                at_req[0i64] = xc.shm_opcode =>! int8;
+                at_req[1i64] = 1i8;
+                drop put_u16_le(at_req, 2i64, 4i32);
+                drop put_u32_le(at_req, 4i64, xc.shmseg);
+                drop put_u32_le(at_req, 8i64, sid =>! uint32);
+                at_req[12i64] = 0i8;
+                at_req[16i64] = 43i8;
+                drop put_u16_le(at_req, 18i64, 1i32);
+                bool:at_ok = raw sock_write_all(sfd, at_req, 20i64);
+                dalloc(at_req);
+                wild int8->:srep = calloc(1i64, 32i64);
+                bool:sync_ok = at_ok && (raw x11_wait_reply(@xc, srep));
+                dalloc(srep);
+                Result<int64>:rrm = sys(raw SYS_SHMCTL(), sid, 0i64, 0i64); if (rrm.is_error) { }
+                if (sync_ok) {
+                    xc.shmid = sid;
+                    xc.shm_ptr = sptr;
+                    xc.use_shm = true;
+                } else {
+                    Result<int64>:rdt = sys(raw SYS_SHMDT(), sptr); if (rdt.is_error) { }
+                }
+            } else {
+                Result<int64>:rrm2 = sys(raw SYS_SHMCTL(), sid, 0i64, 0i64); if (rrm2.is_error) { }
+            }
+        }
+    }
+
+    wild int8->:mw = calloc(1i64, 12i64);
+    mw[0i64] = 8i8;
+    drop put_u16_le(mw, 2i64, 2i32);
+    drop put_u32_le(mw, 4i64, xc.wid);
+    mw[8i64] = 43i8;
+    drop put_u16_le(mw, 10i64, 1i32);
+    bool:mw_ok = raw sock_write_all(sfd, mw, 12i64);
+    dalloc(mw);
+    wild int8->:mrep = calloc(1i64, 32i64);
+    bool:mapped_ok = mw_ok && (raw x11_wait_reply(@xc, mrep));
+    dalloc(mrep);
+    if (!mapped_ok) {
+        if (xc.use_shm) {
+            Result<int64>:rdt2 = sys(raw SYS_SHMDT(), xc.shm_ptr); if (rdt2.is_error) { }
+            xc.use_shm = false;
+        }
+        Result<int64>:rcl7 = sys(raw SYS_CLOSE(), sfd); if (rcl7.is_error) { }
+        xc.sock_fd = -1i64;
+        pass xc;
+    }
+
+    xc.connected = true;
+    if (grab_mouse) {
+        drop x11_set_mouse_grab(@xc, true);
+    }
+    pass xc;
+};
+
+// Polls non-blockingly for queued 32-byte X11 keyboard & mouse events and returns `InputCmd`.
+pub func:x11_poll_cmd = InputCmd(X11Client->:xc, int32:cur_weapon) never fails {
+    if (xc.connected && (!xc.should_quit)) {
+        wild int8->:pfd = calloc(1i64, 8i64);
+        wild int8->:ev = calloc(1i64, 32i64);
+        defer { dalloc(pfd); dalloc(ev); }
+        int32:guard = 128i32;
+        while (guard > 0i32) decreases guard {
+            guard = guard - 1i32;
+            drop put_u32_le(pfd, 0i64, xc.sock_fd =>! uint32);
+            drop put_u16_le(pfd, 4i64, 1i32);
+            drop put_u16_le(pfd, 6i64, 0i32);
+            int64:pv = sys(raw SYS_POLL(), pfd, 1i64, 0i64) ?| -1i64;
+            if (pv <= 0i64) { break; }
+            int32:rev = raw get_u16_le(pfd, 6i64);
+            if ((rev & 24i32) != 0i32) {
+                xc.should_quit = true;
+                break;
+            }
+            if ((rev & 1i32) == 0i32) { break; }
+            if (!(raw sock_read_exact(xc.sock_fd, ev, 32i64))) {
+                xc.should_quit = true;
+                break;
+            }
+            drop handle_x11_event(xc, ev);
+        }
+    }
+
+    // Keycode 58 = M (toggle X11 WarpPointer mouse capture)
+    bool:now_m = (xc.keys[58i64] != 0u8);
+    if (now_m && (!xc.prev_mgrab) && xc.connected && (!xc.should_quit)) {
+        drop x11_set_mouse_grab(xc, !xc.mouse_grabbed);
+    }
+    xc.prev_mgrab = now_m;
+
+    int32:fwd = 0i32;
+    int32:strf = 0i32;
+    int32:turn = 0i32;
+    uint32:btns = 0u32;
+    int32:wreq = -1i32;
+
+    if ((xc.keys[25i64] != 0u8) || (xc.keys[111i64] != 0u8)) { fwd = fwd + 128i32; }
+    if ((xc.keys[39i64] != 0u8) || (xc.keys[116i64] != 0u8)) { fwd = fwd - 128i32; }
+    if (xc.keys[40i64] != 0u8) { strf = strf + 112i32; }
+    if (xc.keys[38i64] != 0u8) { strf = strf - 112i32; }
+    if ((xc.keys[114i64] != 0u8) || (xc.keys[27i64] != 0u8)) { turn = turn + 44i32; }
+    if ((xc.keys[113i64] != 0u8) || (xc.keys[24i64] != 0u8)) { turn = turn - 44i32; }
+
+    // Apply accumulated X11 mouse-look horizontal delta and re-center pointer when grabbed!
+    if (xc.mouse_dx_accum != 0i32) {
+        int32:m_turn = raw clamp_i32((xc.mouse_dx_accum * 3i32) / xc.scale, -180i32, 180i32);
+        turn = turn + m_turn;
+        xc.mouse_dx_accum = 0i32;
+        if (xc.connected && (!xc.should_quit) && xc.mouse_grabbed) {
+            drop x11_warp_pointer_center(xc);
+        }
+    }
+
+    if ((xc.keys[50i64] != 0u8) || (xc.keys[62i64] != 0u8)) { btns = btns | 16u32; }
+    if ((xc.keys[65i64] != 0u8) || (xc.keys[37i64] != 0u8) || ((xc.mouse_btns & 1u8) != 0u8)) {
+        btns = btns | 1u32;
+    }
+
+    bool:now_start = (xc.keys[36i64] != 0u8) || (xc.keys[104i64] != 0u8); // Enter / KP_Enter
+    if (now_start && (!xc.prev_start)) { btns = btns | 32u32; }
+    xc.prev_start = now_start;
+
+    bool:now_use = (xc.keys[26i64] != 0u8);
+    bool:now_rmb = ((xc.mouse_btns & 4u8) != 0u8);
+    if ((now_use && (!xc.prev_use)) || (now_rmb && (!xc.prev_rmb))) { btns = btns | 2u32; }
+    xc.prev_use = now_use;
+    xc.prev_rmb = now_rmb;
+
+    bool:now_luc = (xc.keys[41i64] != 0u8);
+    bool:now_mmb = ((xc.mouse_btns & 2u8) != 0u8);
+    if ((now_luc && (!xc.prev_lucid)) || (now_mmb && (!xc.prev_mmb))) { btns = btns | 4u32; }
+    xc.prev_lucid = now_luc;
+    xc.prev_mmb = now_mmb;
+
+    bool:now_tab = (xc.keys[23i64] != 0u8);
+    if (now_tab && (!xc.prev_tab)) { btns = btns | 8u32; }
+    xc.prev_tab = now_tab;
+
+    if (xc.wheel_delta != 0i32) {
+        wreq = (cur_weapon + xc.wheel_delta) & 3i32;
+        xc.wheel_delta = 0i32;
+    }
+    if (xc.keys[10i64] != 0u8) { wreq = 0i32; }
+    if (xc.keys[11i64] != 0u8) { wreq = 1i32; }
+    if (xc.keys[12i64] != 0u8) { wreq = 2i32; }
+    if (xc.keys[13i64] != 0u8) { wreq = 3i32; }
+
+    pass InputCmd{ fwd: fwd, strafe: strf, turn: turn, buttons: btns, weapon_req: wreq };
+};
+
+pub func:x11_present_frame = NIL(X11Client->:xc, List<uint8>->:fb_idx, List<uint32>->:pal_rgb) never fails {
+    if ((!xc.connected) || xc.should_quit) { pass NIL; }
+    int32:sc = xc.scale;
+    int32:ww = xc.win_w;
+    int32:wh = xc.win_h;
+
+    if (xc.use_shm) {
+        int32:sy = 0i32;
+        while (sy < 200i32) decreases (200i32 - sy) {
+            int32:dy = 0i32;
+            while (dy < sc) decreases (sc - dy) {
+                int64:row_off = ((((sy * sc) + dy) * ww) => int64) * 4i64;
+                int32:sx = 0i32;
+                while (sx < 320i32) decreases (320i32 - sx) {
+                    uint8:idx = (<-fb_idx)[((sy * 320i32) + sx) => int64];
+                    uint32:bgrx = (<-pal_rgb)[idx => int64];
+                    int32:dx = 0i32;
+                    while (dx < sc) decreases (sc - dx) {
+                        int64:poff = row_off + ((((sx * sc) + dx) => int64) * 4i64);
+                        drop put_u32_le(xc.shm_ptr, poff, bgrx);
+                        dx = dx + 1i32;
+                    }
+                    sx = sx + 1i32;
+                }
+                dy = dy + 1i32;
+            }
+            sy = sy + 1i32;
+        }
+        wild int8->:req = calloc(1i64, 44i64);
+        req[0i64] = xc.shm_opcode =>! int8;
+        req[1i64] = 3i8;
+        drop put_u16_le(req, 2i64, 10i32);
+        drop put_u32_le(req, 4i64, xc.wid);
+        drop put_u32_le(req, 8i64, xc.gcid);
+        drop put_u16_le(req, 12i64, ww);
+        drop put_u16_le(req, 14i64, wh);
+        drop put_u16_le(req, 16i64, 0i32);
+        drop put_u16_le(req, 18i64, 0i32);
+        drop put_u16_le(req, 20i64, ww);
+        drop put_u16_le(req, 22i64, wh);
+        drop put_u16_le(req, 24i64, 0i32);
+        drop put_u16_le(req, 26i64, 0i32);
+        req[28i64] = xc.root_depth =>! int8;
+        req[29i64] = 2i8;
+        req[30i64] = 0i8;
+        drop put_u32_le(req, 32i64, xc.shmseg);
+        drop put_u32_le(req, 36i64, 0u32);
+        req[40i64] = 43i8;
+        drop put_u16_le(req, 42i64, 1i32);
+        bool:ok = raw sock_write_all(xc.sock_fd, req, 44i64);
+        dalloc(req);
+        wild int8->:rep = calloc(1i64, 32i64);
+        if ((!ok) || (!(raw x11_wait_reply(xc, rep)))) {
+            xc.should_quit = true;
+        }
+        dalloc(rep);
+        pass NIL;
+    }
+
+    int32:max_rows = (xc.max_req_words - 6i32) / ww;
+    if (max_rows > 32i32) { max_rows = 32i32; }
+    if (max_rows < 1i32)  { max_rows = 1i32; }
+    wild int8->:sbuf = calloc(1i64, 24i64 + ((ww => int64) * (max_rows => int64) * 4i64));
+    defer { dalloc(sbuf); }
+
+    int32:y0 = 0i32;
+    while (y0 < wh) decreases (wh - y0) {
+        int32:sh = raw min_i32(max_rows, wh - y0);
+        int64:pix_words = (ww => int64) * (sh => int64);
+        int64:pkt_bytes = 24i64 + (pix_words * 4i64);
+        sbuf[0i64] = 72i8;
+        sbuf[1i64] = 2i8;
+        drop put_u16_le(sbuf, 2i64, (6i64 + pix_words) =>! int32);
+        drop put_u32_le(sbuf, 4i64, xc.wid);
+        drop put_u32_le(sbuf, 8i64, xc.gcid);
+        drop put_u16_le(sbuf, 12i64, ww);
+        drop put_u16_le(sbuf, 14i64, sh);
+        drop put_u16_le(sbuf, 16i64, 0i32);
+        drop put_u16_le(sbuf, 18i64, y0);
+        sbuf[20i64] = 0i8;
+        sbuf[21i64] = xc.root_depth =>! int8;
+        drop put_u16_le(sbuf, 22i64, 0i32);
+
+        int32:r = 0i32;
+        while (r < sh) decreases (sh - r) {
+            int32:src_y = (y0 + r) / sc;
+            int64:roff = 24i64 + (((r * ww) => int64) * 4i64);
+            int32:c = 0i32;
+            while (c < ww) decreases (ww - c) {
+                uint8:idx2 = (<-fb_idx)[((src_y * 320i32) + (c / sc)) => int64];
+                drop put_u32_le(sbuf, roff + ((c => int64) * 4i64), (<-pal_rgb)[idx2 => int64]);
+                c = c + 1i32;
+            }
+            r = r + 1i32;
+        }
+        if (!(raw sock_write_all(xc.sock_fd, sbuf, pkt_bytes))) {
+            xc.should_quit = true;
+            break;
+        }
+        y0 = y0 + sh;
+    }
+    if (!xc.should_quit) {
+        wild int8->:sreq = calloc(1i64, 4i64);
+        sreq[0i64] = 43i8;
+        drop put_u16_le(sreq, 2i64, 1i32);
+        bool:sok = raw sock_write_all(xc.sock_fd, sreq, 4i64);
+        dalloc(sreq);
+        wild int8->:srep2 = calloc(1i64, 32i64);
+        if ((!sok) || (!(raw x11_wait_reply(xc, srep2)))) {
+            xc.should_quit = true;
+        }
+        dalloc(srep2);
+    }
+    pass NIL;
+};
+
+pub func:x11_close_window = NIL(X11Client->:xc) never fails {
+    if (xc.use_shm) {
+        if (xc.connected) {
+            wild int8->:dt = calloc(1i64, 8i64);
+            dt[0i64] = xc.shm_opcode =>! int8;
+            dt[1i64] = 2i8;
+            drop put_u16_le(dt, 2i64, 2i32);
+            drop put_u32_le(dt, 4i64, xc.shmseg);
+            discard(raw sock_write_all(xc.sock_fd, dt, 8i64));
+            dalloc(dt);
+        }
+        Result<int64>:rdt = sys(raw SYS_SHMDT(), xc.shm_ptr); if (rdt.is_error) { }
+        xc.use_shm = false;
+    }
+    if (xc.sock_fd >= 0i64) {
+        if (xc.blank_cursor != 0u32) {
+            wild int8->:fc = calloc(1i64, 8i64);
+            fc[0i64] = 95i8; // FreeCursor
+            drop put_u16_le(fc, 2i64, 2i32);
+            drop put_u32_le(fc, 4i64, xc.blank_cursor);
+            discard(raw sock_write_all(xc.sock_fd, fc, 8i64));
+            dalloc(fc);
+            xc.blank_cursor = 0u32;
+        }
+        wild int8->:dw = calloc(1i64, 8i64);
+        dw[0i64] = 4i8; // DestroyWindow
+        drop put_u16_le(dw, 2i64, 2i32);
+        drop put_u32_le(dw, 4i64, xc.wid);
+        discard(raw sock_write_all(xc.sock_fd, dw, 8i64));
+        dalloc(dw);
+        Result<int64>:rc = sys(raw SYS_CLOSE(), xc.sock_fd); if (rc.is_error) { }
+        xc.sock_fd = -1i64;
+    }
+    xc.connected = false;
+    pass NIL;
+};
+
+pub func:audio_pipe_init = AudioPipe(string:fifo_path) never fails {
+    pass AudioPipe{ fifo_path: string_concat(fifo_path, ""), pipe_fd: -1i64 };
+};
+
+pub func:audio_pipe_write_tic = NIL(AudioPipe->:ap, List<int16>->:pcm) never fails {
+    if (ap.fifo_path.len == 0i64) { pass NIL; }
+    if (ap.pipe_fd == -2i64) { pass NIL; }  // refused at the first open: not a FIFO
+    if (ap.pipe_fd < 0i64) {
+        Result<cstring>:cp = to_cstring(ap.fifo_path);
+        if (cp.is_error) { pass NIL; }
+        cstring:p = move(cp.value);
+        uint8->:pp = p.ptr =>! uint8->;
+        int32:ofl = (O_WRONLY | O_NONBLOCK | O_CLOEXEC) => int32;
+        Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, ofl, 0i64);
+        if (rf.is_error) { pass NIL; }
+        int64:pfd = rf.value;
+        // Refuse anything that is not a FIFO: a regular file given here would be overwritten.
+        // x86_64 struct stat is 144 bytes; st_mode is the uint32 at offset 24.
+        wild int8->:sb = calloc(1i64, 144i64);
+        Result<int64>:rs = sys(raw SYS_FSTAT(), pfd, sb);
+        uint32:smode = 0u32;
+        if (!rs.is_error) { smode = raw get_u32_le(sb, 24i64); }
+        dalloc(sb);
+        if ((smode & 61440u32) != 4096u32) {
+            Result<int64>:rcf = sys(raw SYS_CLOSE(), pfd); if (rcf.is_error) { }
+            drop err_ln("warning: --audio-fifo path is not a FIFO; audio stream disabled");
+            ap.pipe_fd = -2i64;
+            pass NIL;
+        }
+        ap.pipe_fd = pfd;
+    }
+    int64:n = (<-pcm).count;
+    int64:nbytes = n * 2i64;
+    wild int8->:buf = alloc(nbytes);
+    defer { dalloc(buf); }
+    int64:i = 0i64;
+    while (i < n) decreases (n - i) {
+        drop put_u16_le(buf, i * 2i64, (<-pcm)[i] => int32);
+        i = i + 1i64;
+    }
+    Result<int64>:rw = sys(raw SYS_WRITE(), ap.pipe_fd, buf, nbytes);
+    if (rw.is_error) {
+        wild int8->:pf = calloc(1i64, 8i64);
+        drop put_u32_le(pf, 0i64, ap.pipe_fd =>! uint32);
+        drop put_u16_le(pf, 4i64, 4i32);
+        Result<int64>:rp = sys(raw SYS_POLL(), pf, 1i64, 0i64);
+        int32:rev = raw get_u16_le(pf, 6i64);
+        dalloc(pf);
+        if ((!rp.is_error) && ((rev & 24i32) != 0i32)) {
+            Result<int64>:rc = sys(raw SYS_CLOSE(), ap.pipe_fd); if (rc.is_error) { }
+            ap.pipe_fd = -1i64;
+        }
+    }
+    pass NIL;
+};
+
+pub func:audio_pipe_close = NIL(AudioPipe->:ap) never fails {
+    if (ap.pipe_fd >= 0i64) {
+        Result<int64>:rc = sys(raw SYS_CLOSE(), ap.pipe_fd); if (rc.is_error) { }
+        ap.pipe_fd = -1i64;
+    }
+    pass NIL;
+};
+
+pub func:write_ppm_frame = bool(string:path, List<uint8>->:fb_idx, List<uint32>->:pal_rgb) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    cstring:p = move(cp.value);
+    uint8->:pp = p.ptr =>! uint8->;
+    int32:ofl = (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC) => int32;
+    Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, ofl, 420i64);
+    if (rf.is_error) { pass false; }
+    int64:fdn = rf.value;
+
+    string:hdr = "P6\n320 200\n255\n";
+    fixed uint8[]:hb = string_bytes(hdr);
+    int64:tot = hb.len + 192000i64;
+    wild int8->:buf = alloc(tot);
+    defer { dalloc(buf); }
+    int64:hi = 0i64;
+    while (hi < hb.len) decreases (hb.len - hi) {
+        buf[hi] = hb[hi] =>! int8;
+        hi = hi + 1i64;
+    }
+    int64:pi = 0i64;
+    while (pi < 64000i64) decreases (64000i64 - pi) {
+        uint8:idx = (<-fb_idx)[pi];
+        uint32:rgb = (<-pal_rgb)[idx => int64];
+        int64:boff = hb.len + (pi * 3i64);
+        buf[boff]        = (((rgb >> 16u32) & 255u32) =>! uint8) =>! int8;
+        buf[boff + 1i64] = (((rgb >>  8u32) & 255u32) =>! uint8) =>! int8;
+        buf[boff + 2i64] = (( rgb           & 255u32) =>! uint8) =>! int8;
+        pi = pi + 1i64;
+    }
+    int64:woff = 0i64;
+    int32:guard = 64i32;
+    while ((woff < tot) && (guard > 0i32)) decreases guard {
+        int64:wn = sys(raw SYS_WRITE(), fdn, #ptr_add<int8>(buf, woff), tot - woff) ?| -1i64;
+        if (wn <= 0i64) { break; }
+        woff = woff + wn;
+        guard = guard - 1i32;
+    }
+    Result<int64>:rc = sys(raw SYS_CLOSE(), fdn); if (rc.is_error) { }
+    pass (woff == tot);
+};
+
+pub func:write_wav_file = bool(string:path, List<int16>->:all_pcm) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    cstring:p = move(cp.value);
+    uint8->:pp = p.ptr =>! uint8->;
+    int32:ofl = (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC) => int32;
+    Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, ofl, 420i64);
+    if (rf.is_error) { pass false; }
+    int64:fdn = rf.value;
+
+    int64:nsmp = (<-all_pcm).count;
+    int64:data_bytes = nsmp * 2i64;
+    int64:tot = 44i64 + data_bytes;
+    wild int8->:buf = calloc(1i64, tot);
+    defer { dalloc(buf); }
+
+    buf[0i64] = 82i8; buf[1i64] = 73i8; buf[2i64] = 70i8; buf[3i64] = 70i8;
+    drop put_u32_le(buf, 4i64, (36i64 + data_bytes) =>! uint32);
+    buf[8i64]  = 87i8; buf[9i64]  = 65i8; buf[10i64] = 86i8; buf[11i64] = 69i8;
+    buf[12i64] = 102i8; buf[13i64] = 109i8; buf[14i64] = 116i8; buf[15i64] = 32i8;
+    drop put_u32_le(buf, 16i64, 16u32);
+    drop put_u16_le(buf, 20i64, 1i32);
+    drop put_u16_le(buf, 22i64, 2i32);
+    drop put_u32_le(buf, 24i64, 22050u32);
+    drop put_u32_le(buf, 28i64, 88200u32);
+    drop put_u16_le(buf, 32i64, 4i32);
+    drop put_u16_le(buf, 34i64, 16i32);
+    buf[36i64] = 100i8; buf[37i64] = 97i8; buf[38i64] = 116i8; buf[39i64] = 97i8;
+    drop put_u32_le(buf, 40i64, data_bytes =>! uint32);
+
+    int64:i = 0i64;
+    while (i < nsmp) decreases (nsmp - i) {
+        drop put_u16_le(buf, 44i64 + (i * 2i64), (<-all_pcm)[i] => int32);
+        i = i + 1i64;
+    }
+
+    int64:woff = 0i64;
+    int64:guard = (tot / 4096i64) + 64i64;
+    while ((woff < tot) && (guard > 0i64)) decreases guard {
+        int64:wn = sys(raw SYS_WRITE(), fdn, #ptr_add<int8>(buf, woff), tot - woff) ?| -1i64;
+        if (wn <= 0i64) { break; }
+        woff = woff + wn;
+        guard = guard - 1i64;
+    }
+    Result<int64>:rc = sys(raw SYS_CLOSE(), fdn); if (rc.is_error) { }
+    pass (woff == tot);
+};
+
+pub func:write_text_file_raw = bool(string:path, string:content) never fails {
+    Result<cstring>:cp = to_cstring(path);
+    if (cp.is_error) { pass false; }
+    cstring:p = move(cp.value);
+    uint8->:pp = p.ptr =>! uint8->;
+    int32:ofl = (O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC) => int32;
+    Result<int64>:rf = sys(raw SYS_OPENAT(), raw AT_FDCWD(), pp, ofl, 420i64);
+    if (rf.is_error) { pass false; }
+    int64:fdn = rf.value;
+
+    fixed uint8[]:cb = string_bytes(content);
+    int64:tot = cb.len;
+    if (tot == 0i64) {
+        Result<int64>:rc0 = sys(raw SYS_CLOSE(), fdn); if (rc0.is_error) { }
+        pass true;
+    }
+    wild int8->:buf = alloc(tot);
+    defer { dalloc(buf); }
+    int64:i = 0i64;
+    while (i < tot) decreases (tot - i) {
+        buf[i] = cb[i] =>! int8;
+        i = i + 1i64;
+    }
+    int64:woff = 0i64;
+    int64:guard = (tot / 4096i64) + 64i64;
+    while ((woff < tot) && (guard > 0i64)) decreases guard {
+        int64:wn = sys(raw SYS_WRITE(), fdn, #ptr_add<int8>(buf, woff), tot - woff) ?| -1i64;
+        if (wn <= 0i64) { break; }
+        woff = woff + wn;
+        guard = guard - 1i64;
+    }
+    Result<int64>:rc = sys(raw SYS_CLOSE(), fdn); if (rc.is_error) { }
+    pass (woff == tot);
+};
+
+pub func:write_fd_line = NIL(int64:fdn, string:msg) never fails {
+    string:line = string_concat(msg, "\n");
+    fixed uint8[]:cb = string_bytes(line);
+    if (cb.len == 0i64) { pass NIL; }
+    wild int8->:buf = alloc(cb.len);
+    defer { dalloc(buf); }
+    int64:i = 0i64;
+    while (i < cb.len) decreases (cb.len - i) {
+        buf[i] = cb[i] =>! int8;
+        i = i + 1i64;
+    }
+    Result<int64>:rw = sys(raw SYS_WRITE(), fdn, buf, cb.len);
+    if (rw.is_error) { }
+    pass NIL;
+};
+
+pub func:out_ln = NIL(string:msg) never fails {
+    drop write_fd_line(1i64, msg);
+    pass NIL;
+};
+
+pub func:err_ln = NIL(string:msg) never fails {
+    drop write_fd_line(2i64, msg);
+    pass NIL;
+};
+
+pub func:x11_empty_client = X11Client(int32:scale) never fails {
+    int32:sc = raw clamp_i32(scale, 1i32, 4i32);
+    pass X11Client{
+        connected: false, should_quit: false, use_shm: false, mouse_grabbed: false,
+        sock_fd: -1i64, scale: sc, win_w: 320i32 * sc, win_h: 200i32 * sc,
+        wid: 0u32, gcid: 0u32, shmseg: 0u32, blank_cursor: 0u32, shmid: -1i64,
+        shm_ptr: #wild_ptr<int8>(0i64),
+        root_depth: 24u8, shm_opcode: 0u8, max_req_words: 16384i32, atom_wm_delete: 0u32,
+        keys: raw list_init::<uint8>(1i64), mouse_btns: 0u8, mouse_dx_accum: 0i32,
+        wheel_delta: 0i32, has_last_mouse: false, last_mouse_x: 160i32 * sc,
+        ignore_warp_event: false, prev_tab: false, prev_lucid: false, prev_use: false,
+        prev_start: false, prev_mgrab: false, prev_rmb: false, prev_mmb: false
+    };
+};
