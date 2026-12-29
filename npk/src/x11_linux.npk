@@ -215,7 +215,7 @@ func:x11_warp_pointer_center = NIL(X11Client->:xc) never fails {
     int32:cy = xc.win_h / 2i32;
     wild int8->:wp = calloc(1i64, 24i64);
     defer { dalloc(wp); }
-    wp[0i64] = 41i8; // WarpPointer
+    wp[0i64] = 55i8; // WarpPointer (planted fault for CI red proof)
     wp[1i64] = 0i8;
     drop put_u16_le(wp, 2i64, 6i32);
     drop put_u32_le(wp, 4i64, 0u32); // src_window = None
