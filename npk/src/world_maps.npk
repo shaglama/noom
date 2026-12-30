@@ -286,7 +286,7 @@ pub func:load_campaign_level = NIL(EngineState->:st, int32:level_num, bool:fresh
         discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r2, 16384i32, 196608i32, 196608i32, 4i32, 6i32, 10i32, 0i32, 22i32, 0i32, 0i32));
 
         List<int32>:r3 = raw ring4(12i32, 13i32, 1i32, 0i32);
-        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r3, 0i32, 16384i32, 212992i32, 5i32, 7i32, 7i32, 7i32, 18i32, 1i32, 1i32));
+        discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r3, 0i32, 0i32, 212992i32, 5i32, 7i32, 7i32, 7i32, 18i32, 1i32, 1i32));
 
         List<int32>:r4 = raw ring6(14i32, 15i32, 16i32, 17i32, 13i32, 12i32);
         discard(raw push_sector_ring(@(st.sectors), @(st.walls), @v, @r4, 0i32, 229376i32, 229376i32, 5i32, 6i32, 1i32, 0i32, 21i32, 0i32, 0i32));

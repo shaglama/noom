@@ -28,11 +28,27 @@ struct:MidGrateCol = {
     int32:shade;
 };
 
+struct:PortalClip = {
+    int32:z;
+    int32:top;
+    int32:bottom;
+    int64:prev;
+};
+
+struct:PlaneRow = {
+    int32:dist;
+    int32:cmap;
+};
+
 pub struct:RenderBuffers = {
     List<uint8>:fb_idx;       // 320 * 200 = 64,000 B (8-bit indexed framebuffer)
     List<int32>:ytop;         // 320 vertical top clip rows
     List<int32>:ybot;         // 320 vertical bottom clip rows
     List<int32>:zbuf;         // 320 column opaque wall depth (Q16.16)
+    List<int64>:clip_head;
+    List<PortalClip>:clips;
+    List<PlaneRow>:floor_rows;
+    List<PlaneRow>:ceil_rows;
     List<PortalSlice>:pqueue; // iterative portal frustum queue
     List<MidGrateCol>:mids;   // deferred translucent iron-bar / window columns
 };
@@ -46,11 +62,13 @@ pub func:init_render_buffers = RenderBuffers() never fails {
     }
     List<int32>:yt = raw list_init::<int32>(320i64);
     List<int32>:yb = raw list_init::<int32>(320i64);
+    List<int64>:heads = raw list_init::<int64>(320i64);
     List<int32>:zb = raw list_init::<int32>(320i64);
     int32:x = 0i32;
     while (x < 320i32) decreases (320i32 - x) {
         drop list_push(@yt, 0i32);
         drop list_push(@yb, 159i32);
+        drop list_push(@heads, -1i64);
         drop list_push(@zb, 2147483647i32);
         x = x + 1i32;
     }
@@ -59,6 +77,10 @@ pub func:init_render_buffers = RenderBuffers() never fails {
         ytop: move(yt),
         ybot: move(yb),
         zbuf: move(zb),
+        clip_head: move(heads),
+        clips: raw list_init::<PortalClip>(640i64),
+        floor_rows: raw list_init::<PlaneRow>(81i64),
+        ceil_rows: raw list_init::<PlaneRow>(81i64),
         pqueue: raw list_init::<PortalSlice>(96i64),
         mids: raw list_init::<MidGrateCol>(640i64)
     };
@@ -229,44 +251,42 @@ func:draw_tex_column = NIL(
     pass NIL;
 };
 
+// Distance and lighting are constant along a horizontal row of a sector.
+// Index by distance from the horizon so the same table works on either side.
+func:prepare_plane = NIL(List<PlaneRow>->:rows, int32:dz, int32:light, int32:flash, int32:cmap_id) never fails {
+    int64:height = ((raw max_i32(1024i32, raw abs_i32(dz))) => int64) * 160i64;
+    drop list_clear(rows);
+    int32:y = 0i32;
+    while (y <= 80i32) decreases (81i32 - y) {
+        int32:dist = raw clamp_i64_to_i32(height / ((raw max_i32(1i32, y)) => int64));
+        int32:cm = (cmap_id * 8192i32) + ((raw shade_for_depth(light, dist, 0i32, flash)) * 256i32);
+        drop list_push(rows, PlaneRow{ dist: dist, cmap: cm });
+        y = y + 1i32;
+    }
+    pass NIL;
+};
+
 func:draw_flat_column = NIL(
-    List<uint8>->:fb,
-    AssetBank->:ab,
-    int32:cmap_id,
-    int32:x,
-    int32:y0,
-    int32:y1,
-    int32:plane_dz_q16,
-    int32:cam_x,
-    int32:cam_y,
-    int32:cos_a,
-    int32:sin_a,
-    int32:tex_id,
-    int32:sec_light,
-    int32:muzzle_light
+    List<uint8>->:fb, AssetBank->:ab, List<PlaneRow>->:rows,
+    int32:x, int32:y0, int32:y1, int32:cam_x, int32:cam_y,
+    int32:cos_a, int32:sin_a, int32:tex_id
 ) never fails {
-    if (y0 > y1) { pass NIL; }
-    int32:abs_dz = raw abs_i32(plane_dz_q16);
-    if (abs_dz < 1024i32) { abs_dz = 1024i32; }
     int32:dx_scr = x - 160i32;
     int32:ray_wx = cos_a + (((0i32 - sin_a) * dx_scr) / 160i32);
     int32:ray_wy = sin_a + ((cos_a * dx_scr) / 160i32);
     int32:tbase = (tex_id & 15i32) * 4096i32;
-    int32:cm_mode_off = (cmap_id & 3i32) * 8192i32;
-
+    int64:ox = (cam_x => int64) * 65536i64;
+    int64:oy = (cam_y => int64) * 65536i64;
     int32:y = y0;
     while (y <= y1) decreases (y1 + 1i32 - y) {
-        int32:dy_scr = raw abs_i32(y - 80i32);
-        if (dy_scr < 1i32) { dy_scr = 1i32; }
-        int32:dist_q16 = raw clamp_i64_to_i32(((abs_dz => int64) * 160i64) / (dy_scr => int64));
-        int32:wx = cam_x + (raw fx_mul(dist_q16, ray_wx));
-        int32:wy = cam_y + (raw fx_mul(dist_q16, ray_wy));
-        int32:tu = ((raw asr64(wx => int64, 11i32)) =>! int32) & 63i32;
-        int32:tv = ((raw asr64(wy => int64, 11i32)) =>! int32) & 63i32;
-        uint8:raw_px = (<-ab).textures[(tbase + (tv * 64i32) + tu) => int64];
-        int32:sh = raw shade_for_depth(sec_light, dist_q16, 0i32, muzzle_light);
-        uint8:lit = (<-ab).cmaps[(cm_mode_off + (sh * 256i32) + (raw_px => int32)) => int64];
-        (<-fb)[((y * 320i32) + x) => int64] = lit;
+        PlaneRow:row = (<-rows)[(raw abs_i32(y - 80i32)) => int64];
+        // World bits 11..16 select a texel. Keep the product at Q32 until indexing.
+        int64:wx = ox + (row.dist => int64) * (ray_wx => int64);
+        int64:wy = oy + (row.dist => int64) * (ray_wy => int64);
+        int32:tu = (((wx =>! uint64) >> 27u64) & 63u64) =>! int32;
+        int32:tv = (((wy =>! uint64) >> 27u64) & 63u64) =>! int32;
+        uint8:raw_px = ab.textures[(tbase + (tv * 64i32) + tu) => int64];
+        (<-fb)[((y * 320i32) + x) => int64] = ab.cmaps[(row.cmap + (raw_px => int32)) => int64];
         y = y + 1i32;
     }
     pass NIL;
@@ -383,68 +403,148 @@ func:draw_brass_frame = NIL(List<uint8>->:fb, int32:x0, int32:y0, int32:w, int32
     pass NIL;
 };
 
+// Stepped highlights across curved brass bands.
+func:brass_band = NIL(List<uint8>->:fb, int32:x, int32:y, int32:radius) never fails {
+    drop fill_rect(fb, x - radius, y, radius * 2i32, 5i32, 2u8);
+    drop fill_rect(fb, x - radius + 1i32, y + 1i32, radius * 2i32 - 2i32, 3i32, 102u8);
+    drop fill_rect(fb, x - radius + 2i32, y + 1i32, radius + 2i32, 2i32, 114u8);
+    drop fill_rect(fb, x - radius / 2i32, y + 1i32, radius / 2i32, 1i32, 127u8);
+    drop fill_rect(fb, x + radius - 4i32, y + 1i32, 2i32, 2i32, 110u8);
+    pass NIL;
+};
+
+func:draw_lantern = NIL(List<uint8>->:fb, int32:x, int32:y, int32:tic, int32:kick) never fails {
+    // Bail, vented cap and shaded glass.
+    drop fill_rect(fb, x - 6i32, y - 10i32, 12i32, 2i32, 108u8);
+    drop fill_rect(fb, x - 7i32, y - 9i32, 2i32, 10i32, 118u8);
+    drop fill_rect(fb, x + 5i32, y - 9i32, 2i32, 10i32, 100u8);
+    drop fill_rect(fb, x - 10i32, y - 4i32, 20i32, 7i32, 103u8);
+    int32:i = 0i32;
+    while (i < 4i32) decreases (4i32 - i) {
+        drop fill_rect(fb, x - 8i32 + i * 4i32, y - 3i32, 2i32, 4i32, 3u8);
+        i = i + 1i32;
+    }
+    drop fill_rect(fb, x - 15i32, y + 3i32, 30i32, 31i32, 2u8);
+    drop fill_rect(fb, x - 13i32, y + 3i32, 26i32, 31i32, 169u8);
+    drop fill_rect(fb, x - 10i32, y + 4i32, 20i32, 29i32, 46u8);
+    drop fill_rect(fb, x - 8i32, y + 9i32, 16i32, 22i32, 58u8);
+    drop fill_rect(fb, x - 12i32, y + 7i32, 1i32, 18i32, 187u8);
+    drop fill_rect(fb, x + 11i32, y + 16i32, 1i32, 12i32, 180u8);
+    // A swaying flame with a white core and a hot flash on firing.
+    int32:sway = ((tic / 3i32) & 3i32) - 2i32;
+    int32:height = 17i32 + ((tic / 2i32) & 3i32) + kick / 2i32;
+    int32:r = 0i32;
+    while (r < height) decreases (height - r) {
+        int32:width = raw min_i32(4i32 + r, 1i32 + (height - r) / 2i32);
+        int32:cx = x + (sway * r) / 10i32;
+        drop fill_rect(fb, cx - width, y + 28i32 - r, width * 2i32, 1i32, 121u8);
+        if (r < 10i32 + kick) {
+            drop fill_rect(fb, cx - width / 2i32, y + 28i32 - r, width, 1i32, 159u8);
+        }
+        r = r + 1i32;
+    }
+    drop fill_rect(fb, x - 5i32, y + 29i32, 10i32, 4i32, 99u8);
+    drop fill_rect(fb, x - 15i32, y + 4i32, 2i32, 30i32, 114u8);
+    drop fill_rect(fb, x + 13i32, y + 4i32, 2i32, 30i32, 103u8);
+    drop brass_band(fb, x, y, 18i32);
+    drop brass_band(fb, x, y + 32i32, 18i32);
+    drop fill_rect(fb, x - 14i32, y + 37i32, 28i32, 9i32, 101u8);
+    drop fill_rect(fb, x - 12i32, y + 37i32, 12i32, 9i32, 110u8);
+    drop fill_rect(fb, x - 8i32, y + 38i32, 3i32, 6i32, 120u8);
+    drop brass_band(fb, x, y + 44i32, 16i32);
+    pass NIL;
+};
+
 func:draw_viewmodel = NIL(List<uint8>->:fb, EngineState->:st, TrigTable->:trig) never fails {
-    int32:bob_x = (raw fx_mul(raw trig_cos(trig, st.player.bob_phase), 393216i32)) / 65536i32;
-    int32:bob_y = raw abs_i32((raw fx_mul(raw trig_sin(trig, st.player.bob_phase), 262144i32)) / 65536i32);
-    int32:rec_y = st.player.wpn_frame * 2i32;
-    int32:bx = 160i32 + bob_x;
-    int32:by = 160i32 + bob_y - (rec_y / 2i32);
+    int32:bob_x = raw fx_mul(raw trig_cos(trig, st.player.bob_phase), 393216i32) / 65536i32;
+    int32:bob_y = raw abs_i32(raw fx_mul(raw trig_sin(trig, st.player.bob_phase), 262144i32) / 65536i32);
+    int32:kick = st.player.wpn_frame;
+    int32:x = 193i32 + bob_x;
+    int32:y = 96i32 + bob_y + kick;
     int32:w = st.player.weapon;
 
     if (w == 0i32) {
-        int32:sx = bx + 26i32 - (st.player.wpn_frame * 3i32);
-        int32:sy = by - 54i32 + rec_y;
+        x = x - kick * 4i32;
+        y = y - kick * 2i32;
         int32:r = 0i32;
-        while (r < 48i32) decreases (48i32 - r) {
-            int32:half = (r / 4i32) + 1i32;
-            if (r > 34i32) { half = 5i32; }
-            uint8:c = 186u8;
-            if (r > 34i32) { c = 72u8; }
-            else { if ((r & 3i32) == 0i32) { c = 156u8; } }
-            drop fill_rect(fb, sx - half + (r / 5i32), sy + r, half * 2i32, 1i32, c);
+        while (r < 45i32) decreases (45i32 - r) {
+            int32:half = 1i32 + raw min_i32(r / 3i32, (55i32 - r) / 2i32);
+            int32:cx = x - 11i32 + r / 4i32;
+            drop fill_rect(fb, cx - half, y + r, half * 2i32, 1i32, 168u8);
+            drop fill_rect(fb, cx - half, y + r, half, 1i32, 184u8);
+            drop fill_rect(fb, cx - half, y + r, 1i32, 1i32, 159u8);
+            if ((r >= 18i32) && (r < 32i32)) {
+                drop fill_rect(fb, cx + 24i32 - r, y + r, 3i32, 1i32, 159u8);
+            }
             r = r + 1i32;
         }
-    } else {
+        drop brass_band(fb, x, y + 44i32, 11i32);
+    }
     if (w == 1i32) {
-        int32:lx = bx + 34i32;
-        int32:ly = by - 56i32 + (rec_y / 2i32);
-        drop fill_rect(fb, lx - 10i32, ly, 20i32, 5i32, 110u8);
-        drop fill_rect(fb, lx - 12i32, ly + 5i32, 24i32, 26i32, 174u8);
-        uint8:flame_c = 125u8;
-        if (st.player.wpn_frame > 4i32) { flame_c = 158u8; }
-        drop fill_rect(fb, lx - 6i32, ly + 10i32, 12i32, 16i32, flame_c);
-        drop fill_rect(fb, lx - 13i32, ly + 5i32, 2i32, 26i32, 104u8);
-        drop fill_rect(fb, lx + 11i32, ly + 5i32, 2i32, 26i32, 104u8);
-        drop fill_rect(fb, lx - 14i32, ly + 31i32, 28i32, 18i32, 108u8);
-    } else {
+        drop draw_lantern(fb, x, y, st.tic, kick);
+    }
     if (w == 2i32) {
-        int32:fx0 = bx + 18i32;
-        int32:fy0 = by - 58i32 + (rec_y / 2i32);
         int32:vib = 0i32;
-        if (st.player.wpn_frame > 0i32) { vib = ((st.tic & 1i32) * 2i32) - 1i32; }
-        drop fill_rect(fb, fx0 - 10i32 + vib, fy0, 4i32, 30i32, 118u8);
-        drop fill_rect(fb, fx0 + 6i32 - vib, fy0, 4i32, 30i32, 118u8);
-        drop fill_rect(fb, fx0 - 10i32, fy0 + 28i32, 20i32, 5i32, 112u8);
-        drop fill_rect(fb, fx0 - 3i32, fy0 + 33i32, 6i32, 24i32, 46u8);
-        if (st.player.wpn_frame > 3i32) {
-            drop fill_rect(fb, fx0 - 16i32, fy0 + 6i32, 32i32, 2i32, 250u8);
-        }
-    } else {
-        int32:cx0 = bx + 10i32;
-        int32:cy0 = by - 50i32 + rec_y;
-        if (st.awakened != 0i32) {
-            drop fill_rect(fb, cx0 - 8i32, cy0, 14i32, 5i32, 48u8);
-            drop fill_rect(fb, cx0 - 10i32, cy0 + 4i32, 5i32, 10i32, 44u8);
-            drop fill_rect(fb, cx0 + 2i32, cy0 + 4i32, 6i32, 48i32, 50u8);
-        } else {
-            if (st.player.wpn_frame > 6i32) {
-                drop fill_rect(fb, cx0 - 8i32, cy0 - 10i32, 18i32, 12i32, 126u8);
+        if (kick > 0i32) { vib = ((st.tic & 1i32) * 2i32) - 1i32; }
+        drop fill_rect(fb, x - 12i32, y + 29i32, 24i32, 7i32, 101u8);
+        drop fill_rect(fb, x - 10i32, y + 29i32, 20i32, 3i32, 121u8);
+        int32:i = 0i32;
+        while (i < 2i32) decreases (2i32 - i) {
+            int32:px = x - 3i32 + (i * 2i32 - 1i32) * (9i32 + vib);
+            drop fill_rect(fb, px, y, 6i32, 31i32, 100u8);
+            drop fill_rect(fb, px + 1i32, y, 3i32, 31i32, 118u8);
+            drop fill_rect(fb, px + 1i32, y + 1i32, 1i32, 23i32, 127u8);
+            drop fill_rect(fb, px, y, 6i32, 2i32, 155u8);
+            if (kick > 3i32) {
+                drop fill_rect(fb, px + (i * 2i32 - 1i32) * 6i32, y + 8i32, 5i32, 2i32, 254u8);
             }
-            drop fill_rect(fb, cx0 - 2i32, cy0, 8i32, 12i32, 152u8);
-            drop fill_rect(fb, cx0 - 3i32, cy0 + 12i32, 10i32, 40i32, 20u8);
-            drop fill_rect(fb, cx0 - 3i32, cy0 + 22i32, 10i32, 3i32, 114u8);
+            i = i + 1i32;
         }
-    }}}
+        drop fill_rect(fb, x - 5i32, y + 35i32, 10i32, 15i32, 43u8);
+        drop fill_rect(fb, x - 4i32, y + 36i32, 3i32, 14i32, 56u8);
+        drop brass_band(fb, x, y + 37i32, 7i32);
+    }
+    if (w == 3i32) {
+        drop fill_rect(fb, x - 6i32, y + 10i32, 12i32, 42i32, 2u8);
+        drop fill_rect(fb, x - 5i32, y + 10i32, 9i32, 42i32, 39u8);
+        drop fill_rect(fb, x - 4i32, y + 10i32, 3i32, 42i32, 54u8);
+        if (st.awakened != 0i32) {
+            drop fill_rect(fb, x - 24i32, y + 6i32, 30i32, 10i32, 38u8);
+            drop fill_rect(fb, x - 26i32, y + 9i32, 9i32, 14i32, 42u8);
+            drop fill_rect(fb, x - 22i32, y + 7i32, 25i32, 4i32, 55u8);
+            drop fill_rect(fb, x - 24i32, y + 10i32, 3i32, 9i32, 57u8);
+        } else {
+            drop fill_rect(fb, x - 8i32, y + 4i32, 16i32, 21i32, 136u8);
+            drop fill_rect(fb, x - 6i32, y + 5i32, 5i32, 20i32, 152u8);
+            drop fill_rect(fb, x - 4i32, y + 6i32, 2i32, 18i32, 159u8);
+            drop fill_rect(fb, x - 8i32, y + 3i32, 16i32, 6i32, 24u8);
+            drop fill_rect(fb, x - 5i32, y + 4i32, 10i32, 4i32, 2u8);
+            if (kick > 6i32) {
+                int32:i = 0i32;
+                while (i < 15i32) decreases (15i32 - i) {
+                    int32:h = 16i32 - raw abs_i32(7i32 - i) * 2i32;
+                    drop fill_rect(fb, x - h, y - 5i32 + i, h * 2i32, 1i32, 123u8);
+                    drop fill_rect(fb, x - h / 2i32, y - 10i32 + i, h, 1i32, 159u8);
+                    i = i + 1i32;
+                }
+            }
+        }
+        drop brass_band(fb, x, y + 23i32, 9i32);
+        drop brass_band(fb, x, y + 29i32, 7i32);
+    }
+
+    // Grip, folded leather glove and cuff.
+    int32:i = 0i32;
+    while (i < 4i32) decreases (4i32 - i) {
+        drop fill_rect(fb, x - 8i32 + i, y + 48i32 + i * 5i32, 22i32, 5i32, 2u8);
+        drop fill_rect(fb, x - 7i32 + i, y + 48i32 + i * 5i32, 18i32, 4i32, 42u8);
+        drop fill_rect(fb, x - 6i32 + i, y + 48i32 + i * 5i32, 10i32, 1i32, 53u8);
+        i = i + 1i32;
+    }
+    drop fill_rect(fb, x + 7i32, y + 47i32, 9i32, 19i32, 37u8);
+    drop fill_rect(fb, x + 8i32, y + 48i32, 4i32, 10i32, 49u8);
+    drop brass_band(fb, x + 6i32, y + 66i32, 14i32);
+    drop fill_rect(fb, x - 8i32, y + 71i32, 31i32, 12i32, 9u8);
     pass NIL;
 };
 
@@ -473,6 +573,8 @@ func:draw_automap = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st, Trig
                     else                                                 { col = 246u8; }
                 }
             }
+            if (sec.special == 5i32) { col = 218u8; }
+            if ((sec.special == 1i32) && (sec.active == 0i32)) { col = 95u8; }
             int32:steps = raw max_i32(raw abs_i32(x1 - x0), raw abs_i32(y1 - y0));
             if (steps > 160i32) { steps = 160i32; }
             if (steps < 1i32)   { steps = 1i32; }
@@ -488,6 +590,22 @@ func:draw_automap = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st, Trig
             k = k + 1i32;
         }
         si = si + 1i64;
+    }
+    // Key bow and shaft, shown only while the key is still in the world.
+    int64:ei = 0i64;
+    while (ei < st.entities.count) decreases (st.entities.count - ei) {
+        Entity:e = st.entities[ei];
+        if ((e.kind == 7i32) && (e.state != 4i32)) {
+            int32:kx = 78i32 + ((e.x - st.player.x) / 24576i32);
+            int32:ky = 78i32 + ((e.y - st.player.y) / 24576i32);
+            if ((kx >= 18i32) && (kx <= 137i32) && (ky >= 18i32) && (ky <= 133i32)) {
+                drop fill_rect(fb, kx - 2i32, ky - 2i32, 5i32, 4i32, 126u8);
+                drop fill_rect(fb, kx - 1i32, ky - 1i32, 3i32, 2i32, 4u8);
+                drop fill_rect(fb, kx, ky + 2i32, 1i32, 4i32, 126u8);
+                drop fill_rect(fb, kx, ky + 5i32, 3i32, 1i32, 126u8);
+            }
+        }
+        ei = ei + 1i64;
     }
     drop fill_rect(fb, 77i32, 77i32, 3i32, 3i32, 218u8);
     int32:nx = 78i32 + ((raw trig_cos(trig, st.player.angle)) / 10922i32);
@@ -513,6 +631,48 @@ func:banner_string = string(int32:bid) never fails {
     pass "";
 };
 
+func:draw_pause = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
+    drop draw_brass_frame(fb, 16i32, 18i32, 288i32, 164i32, 5u8, 116u8, 102u8);
+    drop draw_text_2x(fb, ab, 112i32, 29i32, "PAUSED", 125u8, 36i32);
+    drop fill_rect(fb, 30i32, 50i32, 260i32, 1i32, 106u8);
+    if (st.level_num == 1i32) {
+        if (st.player.has_key == 0i32) {
+            drop draw_text_8x8(fb, ab, 32i32, 58i32, "FIND THE KEY IN THE EAST LIBRARY", 188u8, 1i32);
+        } else {
+            drop draw_text_8x8(fb, ab, 44i32, 58i32, "OPEN THE NORTH GATE WITH [E]", 188u8, 1i32);
+        }
+    }
+    if (st.level_num == 2i32) {
+        drop draw_text_8x8(fb, ab, 44i32, 58i32, "RIDE THE LIFT AT THE FAR END", 188u8, 1i32);
+    }
+    if (st.level_num == 3i32) {
+        drop draw_text_8x8(fb, ab, 48i32, 58i32, "DISPEL THE PANOPTICON WARDEN", 188u8, 1i32);
+    }
+    if (st.level_num == 4i32) {
+        drop draw_text_8x8(fb, ab, 40i32, 58i32, "WALK THROUGH THE GARDEN ARCHWAY", 188u8, 1i32);
+    }
+    drop fill_rect(fb, 30i32, 72i32, 260i32, 1i32, 106u8);
+    drop draw_text_8x8(fb, ab, 40i32, 81i32, "WASD   MOVE       SHIFT  RUN", 154u8, 1i32);
+    drop draw_text_8x8(fb, ab, 40i32, 94i32, "Q / R  TURN       M      MOUSE", 154u8, 1i32);
+    drop draw_text_8x8(fb, ab, 40i32, 107i32, "SPACE  FIRE       1-4    EQUIP", 154u8, 1i32);
+    drop draw_text_8x8(fb, ab, 40i32, 120i32, "E      USE        TAB    MAP", 154u8, 1i32);
+    drop draw_text_8x8(fb, ab, 40i32, 133i32, "F      LUCID FLASH  COSTS 10", 154u8, 1i32);
+    drop fill_rect(fb, 30i32, 148i32, 260i32, 1i32, 106u8);
+    drop draw_text_8x8(fb, ab, 60i32, 158i32, "[P] RESUME     [ESC] QUIT", 125u8, 1i32);
+    pass NIL;
+};
+
+func:draw_meter = NIL(List<uint8>->:fb, int32:x, int32:value, uint8:color) never fails {
+    drop fill_rect(fb, x, 190i32, 59i32, 2i32, 14u8);
+    drop fill_rect(fb, x, 190i32, (value * 59i32) / 100i32, 2i32, color);
+    int32:i = 0i32;
+    while (i < 9i32) decreases (9i32 - i) {
+        drop fill_rect(fb, x + 5i32 + i * 6i32, 190i32, 1i32, 2i32, 3u8);
+        i = i + 1i32;
+    }
+    pass NIL;
+};
+
 func:draw_hud = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fails {
     drop fill_rect(fb, 0i32, 160i32, 320i32, 2i32, 114u8);
     drop fill_rect(fb, 0i32, 162i32, 320i32, 36i32, 37u8);
@@ -523,18 +683,34 @@ func:draw_hud = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fa
     drop fill_rect(fb, 174i32, 166i32, 34i32, 28i32, 10u8);
     drop fill_rect(fb, 214i32, 166i32, 100i32, 28i32, 6u8);
 
-    drop draw_text_8x8(fb, ab, 14i32, 169i32, "VITALS", 110u8, 2i32);
-    drop draw_text_8x8(fb, ab, 24i32, 181i32, string_concat(raw fmt_int3(st.player.hp), "%"), 86u8, 2i32);
+    drop draw_text_8x8(fb, ab, 19i32, 169i32, "VITALS", 120u8, 2i32);
+    drop draw_text_8x8(fb, ab, 27i32, 180i32, string_concat(raw fmt_int3(st.player.hp), "%"), 95u8, 2i32);
 
     drop draw_text_8x8(fb, ab, 95i32, 169i32, "LUCIDITY", 180u8, 2i32);
     uint8:luc_col = 184u8;
     if (raw is_delusion_active(st)) { luc_col = 248u8; }
     if (st.awakened != 0i32)        { luc_col = 122u8; }
-    drop draw_text_8x8(fb, ab, 106i32, 181i32, string_concat(raw fmt_int3(st.player.lucidity), "%"), luc_col, 2i32);
+    drop draw_text_8x8(fb, ab, 110i32, 180i32, string_concat(raw fmt_int3(st.player.lucidity), "%"), luc_col, 2i32);
 
+    drop draw_meter(fb, 14i32, st.player.hp, 93u8);
+    drop draw_meter(fb, 97i32, st.player.lucidity, luc_col);
+
+    // Brass portrait bezel, collar and hair.
+    drop fill_rect(fb, 176i32, 166i32, 30i32, 28i32, 105u8);
+    drop fill_rect(fb, 177i32, 167i32, 28i32, 26i32, 5u8);
+    drop fill_rect(fb, 179i32, 188i32, 24i32, 5i32, 18u8);
+    drop fill_rect(fb, 185i32, 187i32, 12i32, 5i32, 150u8);
+    drop fill_rect(fb, 189i32, 189i32, 4i32, 4i32, 80u8);
+    drop fill_rect(fb, 181i32, 173i32, 20i32, 10i32, 139u8);
     // Reactive Patient Cameo Portrait (eye glance tracking, periodic blink, hurt grimace)
     drop fill_rect(fb, 183i32, 170i32, 16i32, 18i32, 144u8);
     drop fill_rect(fb, 182i32, 168i32, 18i32,  4i32,  36u8);
+    drop fill_rect(fb, 183i32, 169i32, 9i32, 3i32, 49u8);
+    drop fill_rect(fb, 182i32, 171i32, 3i32, 6i32, 40u8);
+    drop fill_rect(fb, 197i32, 171i32, 3i32, 6i32, 39u8);
+    drop fill_rect(fb, 185i32, 174i32, 5i32, 1i32, 35u8);
+    drop fill_rect(fb, 192i32, 174i32, 5i32, 1i32, 35u8);
+    drop fill_rect(fb, 190i32, 178i32, 2i32, 4i32, 138u8);
     int32:gx = raw clamp_i32(st.player.turn_glance, -1i32, 1i32);
     bool:blinking = ((st.tic % 95i32) < 4i32);
     if (blinking) {
@@ -554,13 +730,13 @@ func:draw_hud = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fa
     }
 
     string:wlbl = "SHARD";
-    if (st.player.weapon == 1i32) { wlbl = "LANTRN"; }
-    if (st.player.weapon == 2i32) { wlbl = "CHIME"; }
+    if (st.player.weapon == 1i32) { wlbl = "LANTERN"; }
+    if (st.player.weapon == 2i32) { wlbl = "FORK"; }
     if (st.player.weapon == 3i32) {
         if (st.awakened != 0i32) { wlbl = "W.CANE"; } else { wlbl = "S.CANE"; }
     }
     drop draw_text_8x8(fb, ab, 218i32, 169i32, wlbl, 118u8, 2i32);
-    drop draw_text_8x8(fb, ab, 274i32, 169i32, string_concat("W", raw fmt_int3(st.level_num)), 148u8, 2i32);
+    drop draw_text_8x8(fb, ab, 290i32, 169i32, string_concat("W", int_to_string(st.level_num => int64)), 148u8, 2i32);
     drop draw_text_8x8(fb, ab, 218i32, 181i32, string_concat("OIL:", raw fmt_int3(st.player.oil)), 114u8, 2i32);
     if (st.player.has_key != 0i32) {
         drop draw_text_8x8(fb, ab, 286i32, 181i32, "KEY", 124u8, 2i32);
@@ -570,6 +746,19 @@ func:draw_hud = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st) never fa
         }
     }
 
+    if ((st.level_num == 3i32) && (st.automap_on == 0i32)) {
+        int64:i = 0i64;
+        while (i < st.entities.count) decreases (st.entities.count - i) {
+            if ((st.entities[i].kind == 4i32) && (st.entities[i].hp > 0i32)) {
+                drop fill_rect(fb, 8i32, 19i32, 118i32, 14i32, 3u8);
+                drop draw_text_8x8(fb, ab, 43i32, 20i32, "WARDEN", 154u8, 1i32);
+                drop fill_rect(fb, 12i32, 29i32, 110i32, 2i32, 16u8);
+                drop fill_rect(fb, 12i32, 29i32, st.entities[i].hp, 2i32, 254u8);
+                break;
+            }
+            i = i + 1i64;
+        }
+    }
     if (st.awakened == 0i32) {
         drop fill_rect(fb, 159i32, 80i32, 3i32, 1i32, 120u8);
         drop fill_rect(fb, 160i32, 79i32, 1i32, 3i32, 120u8);
@@ -604,9 +793,9 @@ func:draw_title_overlay = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->:st
     drop draw_brass_frame(fb, 16i32, 136i32, 288i32, 56i32, 5u8, 114u8, 98u8);
     uint8:pcol = 126u8;
     if (((st.mode_tics / 12i32) & 1i32) != 0i32) { pcol = 158u8; }
-    drop draw_text_8x8(fb, ab, 36i32, 145i32, "[ENTER / CLICK] ADMIT PATIENT", pcol, 2i32);
-    drop draw_text_8x8(fb, ab, 32i32, 159i32, string_concat("STARTING WARD: ACT ", string_concat(raw fmt_int3(st.level_num), "  [1-4]")), 182u8, 2i32);
-    drop draw_text_8x8(fb, ab, 32i32, 173i32, "[M] X11 MOUSE-LOOK   [ESC] QUIT", 146u8, 2i32);
+    drop draw_text_8x8(fb, ab, 44i32, 145i32, "[ENTER / CLICK] ADMIT PATIENT", pcol, 2i32);
+    drop draw_text_8x8(fb, ab, 44i32, 159i32, string_concat("STARTING WARD: ACT ", string_concat(raw fmt_int3(st.level_num), "  [1-4]")), 182u8, 2i32);
+    drop draw_text_8x8(fb, ab, 44i32, 173i32, "[M] MOUSE   [P] PAUSE IN GAME", 146u8, 2i32);
     pass NIL;
 };
 
@@ -667,6 +856,7 @@ func:draw_epilogue_overlay = NIL(List<uint8>->:fb, AssetBank->:ab, EngineState->
 
     drop fill_rect(fb, 28i32, 150i32, 264i32, 18i32, 202u8);
     drop draw_text_8x8(fb, ab, 32i32, 155i32, "THE GARDEN GATE WAS NEVER LOCKED", 159u8, 2i32);
+    drop draw_text_8x8(fb, ab, 68i32, 186i32, "[ENTER] RETURN TO TITLE", 126u8, 1i32);
     pass NIL;
 };
 
@@ -684,6 +874,7 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
 
     int32:x = 0i32;
     while (x < 320i32) decreases (320i32 - x) {
+        rb.clip_head[x => int64] = -1i64;
         rb.ytop[x => int64] = 0i32;
         rb.ybot[x => int64] = 159i32;
         rb.zbuf[x => int64] = 2147483647i32;
@@ -691,6 +882,7 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
     }
     drop list_clear(@(rb.pqueue));
     drop list_clear(@(rb.mids));
+    drop list_clear(@(rb.clips));
 
     int32:cam_x = st.player.x;
     int32:cam_y = st.player.y;
@@ -715,6 +907,9 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
         int32:floor_dz = sec.floor_h - eye_z;
         int32:ftex = raw resolve_texture_id(sec.floor_tex, delus);
         int32:ctex = raw resolve_texture_id(sec.ceil_tex, delus);
+
+        drop prepare_plane(@(rb.floor_rows), floor_dz, sec.light, mlight, cmap_id);
+        if (ctex != 99i32) { drop prepare_plane(@(rb.ceil_rows), ceil_dz, sec.light, mlight, cmap_id); }
 
         int32:wi = 0i32;
         while (wi < sec.wall_count) decreases (sec.wall_count - wi) {
@@ -798,13 +993,13 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
                                 if (ctex == 99i32) {
                                     drop draw_sky_column(@(rb.fb_idx), st, col, yt, ceil_end);
                                 } else {
-                                    drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, col, yt, ceil_end, ceil_dz, cam_x, cam_y, cos_a, sin_a, ctex, sec.light, mlight);
+                                    drop draw_flat_column(@(rb.fb_idx), ab, @(rb.ceil_rows), col, yt, ceil_end, cam_x, cam_y, cos_a, sin_a, ctex);
                                 }
                                 yt = ceil_end + 1i32;
                             }
                             int32:floor_beg = raw max_i32(yt, cy_floor + 1i32);
                             if (floor_beg <= yb) {
-                                drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, col, floor_beg, yb, floor_dz, cam_x, cam_y, cos_a, sin_a, ftex, sec.light, mlight);
+                                drop draw_flat_column(@(rb.fb_idx), ab, @(rb.floor_rows), col, floor_beg, yb, cam_x, cam_y, cos_a, sin_a, ftex);
                                 yb = floor_beg - 1i32;
                             }
 
@@ -826,6 +1021,8 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
                                 int32:ncy_ceil = 80i32 - (raw clamp_i64_to_i32((((nsec.ceil_h - eye_z) => int64) * 160i64) / (z_col => int64)));
                                 int32:ncy_floor = 80i32 - (raw clamp_i64_to_i32((((nsec.floor_h - eye_z) => int64) * 160i64) / (z_col => int64)));
 
+                                // A shut door must cover even the last rounded screen row.
+                                if (nsec.ceil_h <= nsec.floor_h) { ncy_ceil = ncy_floor + 1i32; }
                                 if (nsec.ceil_h < sec.ceil_h) {
                                     int32:uy0 = raw max_i32(yt, cy_ceil);
                                     int32:uy1 = raw min_i32(yb, ncy_ceil - 1i32);
@@ -835,7 +1032,11 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
                                         } else {
                                             int32:uv_tex = (raw asr64(((sec.ceil_h - nsec.ceil_h) => int64) * 32i64, 16i32)) =>! int32;
                                             if (uv_tex < 4i32) { uv_tex = 4i32; }
-                                            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, col, uy0, uy1, cy_ceil, ncy_ceil, wtex_up, tu, uv_tex, sh_wall, false);
+                                            int32:face = wtex_up;
+                                            if ((nsec.special == 1i32) || (nsec.special == 6i32)) {
+                                                face = raw resolve_texture_id(st.walls[nsec.first_wall => int64].tex_main, delus);
+                                            }
+                                            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, col, uy0, uy1, cy_ceil, ncy_ceil, face, tu, uv_tex, sh_wall, false);
                                         }
                                     }
                                     yt = raw max_i32(yt, ncy_ceil);
@@ -851,6 +1052,12 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
                                     yb = raw min_i32(yb, ncy_floor);
                                 }
 
+                                // Keep the cumulative aperture at each depth for later billboards.
+                                if ((yt <= yb) && (rb.clips.count < 6080i64)) {
+                                    int64:prev = rb.clip_head[col => int64];
+                                    rb.clip_head[col => int64] = rb.clips.count;
+                                    drop list_push(@(rb.clips), PortalClip{ z: z_col, top: yt, bottom: yb, prev: prev });
+                                }
                                 rb.ytop[col => int64] = yt;
                                 rb.ybot[col => int64] = yb;
 
@@ -915,25 +1122,41 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
     Sector:psec = st.sectors[st.player.sector => int64];
     int32:pctex = raw resolve_texture_id(psec.ceil_tex, delus);
     int32:pftex = raw resolve_texture_id(psec.floor_tex, delus);
+    bool:fallback_ready = false;
     int32:gx = 0i32;
     while (gx < 320i32) decreases (320i32 - gx) {
         int32:gyt = rb.ytop[gx => int64];
         int32:gyb = rb.ybot[gx => int64];
         if (gyt <= gyb) {
+            if (!fallback_ready) {
+                drop prepare_plane(@(rb.floor_rows), psec.floor_h - eye_z, psec.light, mlight, cmap_id);
+                drop prepare_plane(@(rb.ceil_rows), psec.ceil_h - eye_z, psec.light, mlight, cmap_id);
+                fallback_ready = true;
+            }
             int32:mid_h = raw min_i32(gyb, 79i32);
             if (gyt <= mid_h) {
                 if (pctex == 99i32) {
                     drop draw_sky_column(@(rb.fb_idx), st, gx, gyt, mid_h);
                 } else {
-                    drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, gx, gyt, mid_h, psec.ceil_h - eye_z, cam_x, cam_y, cos_a, sin_a, pctex, psec.light, mlight);
+                    drop draw_flat_column(@(rb.fb_idx), ab, @(rb.ceil_rows), gx, gyt, mid_h, cam_x, cam_y, cos_a, sin_a, pctex);
                 }
             }
             int32:fl_beg = raw max_i32(gyt, 80i32);
             if (fl_beg <= gyb) {
-                drop draw_flat_column(@(rb.fb_idx), ab, cmap_id, gx, fl_beg, gyb, psec.floor_h - eye_z, cam_x, cam_y, cos_a, sin_a, pftex, psec.light, mlight);
+                drop draw_flat_column(@(rb.fb_idx), ab, @(rb.floor_rows), gx, fl_beg, gyb, cam_x, cam_y, cos_a, sin_a, pftex);
             }
         }
         gx = gx + 1i32;
+    }
+
+    // Grates front inaccessible scenery bays. Actors walk on the near side.
+    int64:mi = rb.mids.count;
+    while (mi > 0i64) decreases mi {
+        mi = mi - 1i64;
+        MidGrateCol:mg = rb.mids[mi];
+        if (mg.z <= rb.zbuf[mg.x => int64]) {
+            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, mg.x, mg.y_top, mg.y_bot, mg.ceil_y, mg.floor_y, mg.tex_id, mg.tex_u, 64i32, mg.shade, true);
+        }
     }
 
     // Collect & depth-sort visible billboard entities back-to-front
@@ -995,7 +1218,7 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
             int32:sx_l = raw max_i32(0i32, scx - half_w);
             int32:sx_r = raw min_i32(319i32, scx + half_w - 1i32);
             int32:sy_t = raw max_i32(0i32, y_top);
-            int32:sy_b = raw min_i32(159i32, y_bot);
+            int32:sy_b = raw min_i32(159i32, y_bot - 1i32);
             int32:slight = st.sectors[ent.sector => int64].light;
             int32:sshade = raw shade_for_depth(slight, ez2, -2i32, mlight);
             if ((ent.state == 3i32) && (!lucid)) { sshade = 0i32; }
@@ -1007,7 +1230,18 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
                 if (ez2 < rb.zbuf[px => int64]) {
                     int32:su = (((px - (scx - half_w)) * 32i32) / (half_w * 2i32)) & 31i32;
                     int32:py = sy_t;
-                    while (py <= sy_b) decreases (sy_b + 1i32 - py) {
+                    int32:bottom = sy_b;
+                    int64:clip = rb.clip_head[px => int64];
+                    while (clip >= 0i64) decreases (clip + 1i64) {
+                        PortalClip:aperture = rb.clips[clip];
+                        if (aperture.z < ez2) {
+                            py = raw max_i32(py, aperture.top);
+                            bottom = raw min_i32(bottom, aperture.bottom);
+                            break;
+                        }
+                        clip = aperture.prev;
+                    }
+                    while (py <= bottom) decreases (bottom + 1i32 - py) {
                         int32:sv = (((py - y_top) * 32i32) / pix_h) & 31i32;
                         uint8:spx = ab.sprites[(sp_base + (sv * 32i32) + su) => int64];
                         if (spx != 0u8) {
@@ -1020,15 +1254,6 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
             }
         }
         vi = vi + 1i64;
-    }
-
-    int64:mi = rb.mids.count;
-    while (mi > 0i64) decreases mi {
-        mi = mi - 1i64;
-        MidGrateCol:mg = rb.mids[mi];
-        if (mg.z <= rb.zbuf[mg.x => int64]) {
-            drop draw_tex_column(@(rb.fb_idx), ab, cmap_id, mg.x, mg.y_top, mg.y_bot, mg.ceil_y, mg.floor_y, mg.tex_id, mg.tex_u, 64i32, mg.shade, true);
-        }
     }
 
     if (st.screen_mode == 0i32) {
@@ -1054,6 +1279,7 @@ pub func:render_frame = NIL(RenderBuffers->:rb, AssetBank->:ab, EngineState->:st
     }
 
     drop draw_hud(@(rb.fb_idx), ab, st);
+    if (st.screen_mode == (raw MODE_PAUSED())) { drop draw_pause(@(rb.fb_idx), ab, st); }
     pass NIL;
 };
 

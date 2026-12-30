@@ -1,27 +1,67 @@
-# Roadmap 02 — Three-Way Frame-for-Frame Benchmark Protocol (`npkc` vs `npkcee` vs `clang`/`gcc`)
+# Reproducing the five-build replay
 
-## 1. Lockstep Equivalence Contract (`v1.1` — `720` Tics)
+The comparison covers Nitpick at two optimization levels, and the C17 implementation built by Clang, GCC and npkcee. The [hosted workflow](../.github/workflows/ci.yml) runs on Ubuntu 24.04 x86-64 for pull requests and pushes to main. It needs no X server or sound device.
 
-Every build of `noom` (`build/noom-npk-o0`, `build/noom-npk`, `build/noom-c-clang`, `build/noom-c-gcc`, and `build/noom-c-npkcee`) implements the exact same CLI benchmark contract:
+## Reproduce CI
+
+Start in the repository root with Bash, Python 3, Git, curl, GNU core utilities, GCC, Linux development headers and GCC's AddressSanitizer and UndefinedBehaviorSanitizer runtimes installed. Use a dedicated tools directory outside the checkout. The [setup script](../.github/ci/setup-tools.sh) replaces subdirectories there and uses sudo to install pinned LLVM and Clang packages with apt.
 
 ```bash
-<binary> --headless --demo --bench [--trace-hashes <out.tsv>] [--dump-ppm-dir <dir>] [--dump-ppm-every <K>] [--dump-wav <out.wav>]
+bash .github/ci/setup-tools.sh "$HOME/noom-tools"
+source "$HOME/noom-tools/env.sh"
+ulimit -n 1024
+bash scripts/ci_lockstep.sh
 ```
 
-During `--demo` (`720` tics spanning the Title Screen, Act I + Secret Bookcase Niche + Clinical Journal Folio + Automap + Lucid Flash, Ward I Clinical Case Ledger, Act II + Brass Lift, Ward II Clinical Case Ledger, Act III Fever Skybox + Panopticon Warden Boss, Act IV Sunlit Morning Conservatory, and the Certificate of Full Discharge Epilogue):
-1. At every tic `t in 0..719`, the engine feeds `demo_cmd_for_tic(t)` into `sim_step()`, renders the full `320x200` 8-bit indexed frame (`render_frame()`), and mixes `630` stereo `22,050 Hz` `int16` 3-voice PCM sample pairs (`audio_mix_tic()`).
-2. Three 64-bit `FNV-1a` digests are folded at every tic:
-   - `H_state(t)` — canonical serialization of screen mode, player, dynamic muzzle light, secrets/folios/phantoms counters, sectors, entities, and PRNG state.
-   - `H_frame(t)` — exact `64,000`-byte `320x200` indexed framebuffer.
-   - `H_audio(t)` — exact `2,520`-byte little-endian `s16le` stereo PCM slice.
-3. `--trace-hashes <out.tsv>` writes all `720` rows (`tic`, `mode`, `act`, `H_state`, `H_frame`, `H_audio`), and `--bench` prints the cumulative digest plus `CLOCK_MONOTONIC` elapsed microseconds and effective FPS.
+If LLVM 20.1.8 is already installed, prefix the first command with `NOOM_CI_SKIP_APT=1`. This still downloads and verifies the packages but skips installation. Set `LLVM_BIN` to the directory with `llc`, `opt`, `ld.lld` and `clang` if needed. See [pins.env](../.github/ci/pins.env) for the compiler commits and checksums.
 
-## 2. Seven-Gate Continuous Verification (`scripts/ci_lockstep.sh`)
+The generated environment allows a missing NIKOS installation, as on GitHub Actions. To require the local analysis, make `llvm-extract`, `ikos-pp`, `ikos-analyzer` and `ikos-report` available and run `NOOM_ALLOW_NO_NIKOS=0 bash scripts/ci_lockstep.sh`. This is also the default when running without the generated environment.
 
-1. **Gate `[1/7]` — Hygiene & `npkcee` C17 Subset Lint (`scripts/check_noom_repo.py`):** Verifies zero external data files, zero floating-point tokens in engine sources, zero `wildx` pragmas in `.npk` files, and zero external display/audio/math headers in `c/`.
-2. **Gate `[2/7]` — Pure-Nitpick & C17 Twin Compilation (`scripts/build.sh`):** Compiles `build/noom-npk-o0` (`llc -O0`), `build/noom-npk` (`opt -O2` + `llc -O2`), `build/noom-c-clang`, `build/noom-c-gcc`, and optional `build/noom-c-npkcee`.
-3. **Gate `[3/7]` — Binary Linkage Audit:** Verifies `noom-npk` is a 100% static freestanding zero-libc ELF executable and `noom-c-*` links only system `libc`.
-4. **Gate `[4/7]` — Pure-Nitpick Unit Suite (`tests/test_noom_core.npk`):** Verifies `Bam12` trig identities, `Q16.16` saturation, 16-sprite animated asset bank, parallax skybox preservation, reciprocal portals, and all 4 UI rendering modes.
-5. **Gate `[5/7]` — `NIKOS` Abstract-Interpretation Soundness Gate:** Runs `ikos-analyzer` (`-d=var-pack-dbm-congruence -a=boa -a=dbz -a=nullity -a=prover`) + `ikos-report` on `test_noom_core.bc`, requiring `SAFE` (`0` unsafe checks, `0` warnings).
-6. **Gate `[6/7]` — 720-Tic Multi-Compiler Bit-Identical Lockstep Gate:** Runs all built binaries on the 720-tic Director's Cut tour (`tics=720 final_act=4 awakened=1 complete=1 secrets=1 journals=1`) and asserts `diff -u` / `cmp` byte-identity across all 720 TSV rows, all 8 keyframe `.ppm` images, `final.ppm`, and `demo.wav`.
-7. **Gate `[7/7]` — Live UNIX-Socket X11 + `MIT-SHM` + `WarpPointer` Mouse-Look + Audio-FIFO Gate (`tests/test_x11_mock_server.py`):** Exercises both `noom-npk` and `noom-c` over a live `AF_UNIX` X11 socket across both `MIT-SHM` and Core `PutImage`, verifying `MIT-MAGIC-COOKIE-1`, 1x1 blank cursor hiding, `MotionNotify` + `WarpPointer` (`opcode 41`), LMB/wheel events, `--audio-fifo` PCM streaming, and `WM_DELETE_WINDOW` teardown.
+For an existing toolchain, [build.sh](../scripts/build.sh) finds the programs on your path. Set `NPKC`, `NPKRT_O`, `LLC`, `OPT`, `LLD` and `CLANG` to override individual paths. GCC and npkcee are optional for local builds. Set `GCC` and `NPKCEE` to their executable paths to include them. Check the actual build count in the log.
+
+## What each check covers
+
+1. **Source audit.** Check required files and license text. Scan engine and test sources for floating point, forbidden FFI tokens and external graphics, audio and math headers.
+2. **Builds.** Produce `noom-npk-o0`, `noom-npk`, `noom-c-clang`, `noom-c-gcc`, `noom-c-npkcee` and the Nitpick test executable. The launcher alias `noom-c` is a copy of the Clang binary.
+3. **Linkage.** Check that the Nitpick executable is static. Look for X11, XCB, SDL, ALSA, PulseAudio or libm dependencies in each C binary.
+4. **Gameplay.** Run [Nitpick unit checks](../tests/test_noom_core.npk). With GCC, run [C regressions](../tests/test_gameplay.c) under ASan and UBSan, including 20,000 combat tics and 12,000 mixed inputs.
+5. **NIKOS.** Extract `nikos_proof_harness` and its callees, lower the LLVM instructions and analyze that harness. Require a nonzero safe check count, zero unsafe checks and zero warnings. A pass applies to the harness only. A missing analyzer is reported as a skip when allowed.
+6. **Replay and exports.** Compare every trace row, all eight keyframes, the final PPM and the WAV byte for byte with optimized Nitpick. [Export tests](../tests/test_exports.py) independently check the transition schedule, output formats, direct starts, option precedence and error handling.
+7. **Window and PCM.** A [local mock X11 server](../tests/test_x11_mock_server.py) runs each engine with MIT-SHM and with core PutImage. It checks authentication, pixels, input, mouse capture, pause and resume, FIFO reconnection and clean shutdown.
+
+Each run prints a fresh `build/lockstep.XXXXXX/` directory containing results by executable. Set `BUILD_DIR` to change the output root. Builds overwrite generated binaries and intermediate files. Replay directories from earlier runs are kept.
+
+## Expected replay
+
+```bash
+./build/noom-npk --headless --demo --bench
+```
+
+Look for `tics=720 final_act=4 awakened=1 complete=1 secrets=1 journals=1 digest=5135e68678f9937c`. The timing fields vary by host. The replay is just over 20 seconds at the normal 35 Hz.
+
+| First tic | Screen | Mode |
+| ---: | --- | ---: |
+| 0 | Title | 0 |
+| 19 | Admissions | 1 |
+| 266 | First ledger | 2 |
+| 289 | Gallery | 1 |
+| 362 | Second ledger | 2 |
+| 394 | Panopticon | 1 |
+| 455 | Conservatory | 1 |
+| 655 | Discharge | 3 |
+
+Mode 4 is pause and is exercised separately. Keyframes come from tics 12, 198, 240, 280, 316, 416, 580 and 700. The final frame comes from tic 719. To regenerate the README captures after the [recording example](../README.md#run-and-record), use ImageMagick.
+
+```bash
+for frame in 0316 0416; do
+  convert "build/tour/frame_$frame.ppm" -strip "docs/frame_$frame.png"
+done
+```
+
+## Investigating differences
+
+Compare the two `hashes.tsv` files with `diff -u`. Find the first differing tic and identify which of the [three hashes](../research/01-FIXED-POINT-Q16-LOCKSTEP-AND-NPKCEE-SUBSET.md) changed. To inspect a frame at tic 105, run each affected binary with `--headless --demo --tics 106 --dump-ppm` followed by a distinct filename.
+
+If a change is intentional, inspect the images, sound and campaign transitions before updating the expected digest in [ci_lockstep.sh](../scripts/ci_lockstep.sh), this guide and the README. Adjust transition expectations only when the route changes. Run the entire suite again.
+
+For timing comparisons, use the same host, compiler versions and CPU affinity. Alternate the order of the two builds and report the median `elapsed_us` over several runs without file exports. This measures simulation, rendering, synthesis and hashing. Live play remains paced at 35 Hz.

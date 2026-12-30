@@ -1,32 +1,69 @@
-# Roadmap 01 — Architecture & Four-Act Campaign (*The Quiet Ward: Director's Cut*)
+# The Quiet Ward · campaign and engine guide
 
-## 1. Narrative, Screen Flow & Level Progression
+**Spoilers ahead.** For a first visit, start with the [controls and opening moves](../README.md#first-steps).
 
-`noom` v1.1 (*Director's Cut*) ships a complete 4-act Victorian asylum campaign (**"The Quiet Ward"**) framed by a live 3D Title Screen (`MODE_TITLE`), aged-vellum **St. Jude Clinical Case Ledgers** (`MODE_INTERMISSION`) between Wards, and a sunlit **Certificate of Full Discharge** (`MODE_EPILOGUE`):
+## A route through all four wards
 
-| Act | Map ID | Title | Architectural & Skybox Signature | Psychological State, Secrets & Twist Beat |
-| :---: | :---: | :--- | :--- | :--- |
-| **I** | Act I | *St. Jude Admissions* | Octagonal entry rotunda, storm-spire lancet window bay (`TEX_SKY_PARALLAX`), iron portcullis gate, sliding mahogany **Secret Bookcase Niche** | Warm amber `CMAP_GASLIGHT` punctuated by thunderclap **Lucid Flashes**; uncovering the secret apothecary niche reveals *Clinical Case Folio #1*. |
-| **II** | Act II | *The Gaslit Gallery* | Checker-marble grand gallery, rising brass lift dais, storm-lit hydrotherapy overlook, secret reading-wing alcove | Animated *Pendulum Sentinels* and *Wailing Apparitions*, dynamic whale-oil lantern halos, and *Clinical Case Folio #2*. |
-| **III** | Act III | *The Clockwork Panopticon* | Hexagonal central bridge under an open swirling violet/brass **Clockwork Fever Skybox** with breathing ceilings | Full fever state (`CMAP_DELUSION` + warped damask/vortex wall aliases + ocular moon) culminating in **The Panopticon Warden** boss fight. |
-| **IV** | Act IV | *The Morning Conservatory* | Sun-lit conservatory rotunda beneath a golden **Morning Sun & Cypress Skybox**, opening onto an unlocked garden archway | **Permanent Awakening (`CMAP_MORNING`)**: every foe stands peacefully as ordinary Victorian furniture; your cane-gun is a wooden walking cane; stepping through the garden arch unfurls the **Certificate of Full Discharge**. |
+You start each ward facing north. Press Tab to see the floor plan or P for the current objective. The map stays live while you move. Pausing freezes the ward and silences the mixer.
 
-## 2. Animated Dual-Form Entity & Prop Roster (`16 x 32x32` Procedural Sprites)
+### I · St. Jude Admissions
 
-| Entity Slot | Delusion Form (Animated 2-Frame Hostiles in Acts I–III) | Lucid / Act IV Reality Form (Harmless Prop) | Behavior in Delusion vs. Lucid State |
-| :--- | :--- | :--- | :--- |
-| `ENT_ORDERLY` | **Porcelain Orderly** (`SPR_ORDERLY_A`/`B` stride) | **Victorian Coat Rack** (`SPR_COATRACK`) | Advances & slashes in Delusion; freezes harmlessly in place during Lucid Flashes and in Act IV. |
-| `ENT_SENTINEL` | **Pendulum Sentinel** (`SPR_SENTINEL_A`/`B` swinging pendulum) | **Grandfather Clock** (`SPR_CLOCK`) | Fires rhythmic chime-orbs in Delusion; stands ticking peacefully when Lucid. |
-| `ENT_APPARITION` | **Wailing Apparition** (`SPR_APPARITION_A`/`B` billowing shroud) | **Draped Cheval Mirror** (`SPR_DRAPED_MIRROR`) | Glides and casts aether orbs in Delusion; inert furniture in Reality. |
-| `ENT_WARDEN` | **The Panopticon Warden** (`SPR_WARDEN_A` iron crown) | **Empty Tufted Wingback Chair** (`SPR_WINGBACK_CHAIR`) | Act III boss; defeating it shatters the fever dream directly into Act IV. |
-| `ENT_PICKUP_JOURNAL` | **Clinical Case Folio** (`SPR_JOURNAL_PAGE` wax-sealed vellum) | **Clinical Case Folio** | Hidden inside sliding `SEC_SECRET_NICHE` chambers; restores `+15` Lucidity and triggers a Lucid Flash. |
+Turn east from the octagonal rotunda and enter the library. Pick up the brass key. For the first secret, stand by the eastern bookshelves beyond the key, face east and press E. The shelf rises. Walk through to read the folio.
 
-## 3. Milestone Status
+Back in the rotunda, use the iron gate in the north wall. Watch the opening rise before walking through. The gate waits four seconds at the top and can be reopened with the same key. Head north through the next room to reach the first case ledger. Press Enter to continue.
 
-- [x] **M0 — Clean-Room `Q16.16` Math & `Bam12` Trig Core** (`npk/src/fixed_math.npk` $\leftrightarrow$ `c/src/fixed_math.c`)
-- [x] **M1 — Procedural `64x64` Textures & `16 x 32x32` Animated Dual-Form Sprites** (`assets_proc.npk` $\leftrightarrow$ `assets_proc.c`)
-- [x] **M2 — 2.5D Convex-Portal, Parallax Skybox, Dynamic Halo & `1/z` Sprite Renderer** (`render_25d.npk` $\leftrightarrow$ `render_25d.c`)
-- [x] **M3 — 4-Act Campaign, Secret Bookcase Niches, Clinical Ledgers & 3-Voice Baroque PCM Synth** (`world_maps`, `sim_game`, `audio_synth`)
-- [x] **M4 — Zero-Dependency Linux X11 / `MIT-SHM` / `WarpPointer` Mouse-Look & Audio Pipe Frontends** (`x11_linux.npk` $\leftrightarrow$ `x11_linux.c`)
-- [x] **M5 — 720-Tic Director's Cut Tour & 7-Gate Multi-Compiler Lockstep CI (`scripts/ci_lockstep.sh`)**
-- [ ] **M6 — Live `npkcee` Stage-1 C17 Compilation Benchmark** (pre-wired in `scripts/build.sh` and `scripts/ci_lockstep.sh` via `NPKCEE=/path/to/npkcee`)
+### II · The Gaslit Gallery
+
+Two sentinels flank the checkerboard floor. For the second folio, explore the eastern wing, collect the oil and use the bookcase at the far end. Each bookcase counts as a secret when opened. Each folio counts separately when collected and restores up to 15 lucidity.
+
+Step onto the north lift and ride it to the raised exit. E also starts the lift from nearby. If you miss it, the platform starts descending once it has been up for five seconds and you're off it. Continue through the second ledger.
+
+### III · The Clockwork Panopticon
+
+Pick up the oil near the entrance. The Warden starts with 110 HP. Three clean hits from the silver cane will do it. You can also cross the arena and leave by the north exit. Both paths take you straight to the conservatory.
+
+### IV · The Morning Conservatory
+
+The room is quiet. Health and lucidity return to 100, the cane becomes a walking stick and the enemies are ordinary furnishings. Walk north through the garden arch for the certificate of discharge. Press Enter after the certificate settles to return to the title.
+
+## What a flash reveals
+
+Below 35 lucidity the walls and sound change. The Panopticon has that effect at any lucidity. Press F with at least 15 lucidity to spend 10 on an 18-tic flash, just over half a second. Foes stop moving and incoming orbs dissipate. The first two wards also have periodic lightning flashes.
+
+| Encounter | While lucid | Behavior in combat |
+| --- | --- | --- |
+| Porcelain Orderly | Coat rack | Closes the distance to strike |
+| Pendulum Sentinel | Grandfather clock | Advances slowly and fires orbs |
+| Wailing Apparition | Draped mirror | Pursues faster and fires orbs |
+| Panopticon Warden | Wingback chair | Guards the arena and fires orbs |
+
+Vitals stop at 1. A tonic restores up to 25 vitals and 30 lucidity, and an oil pickup restores up to 35 oil. A defeated foe restores up to 8 lucidity.
+
+| Key | Instrument | Oil | Damage per hit | Recovery in tics |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Mirror shard | 0 | 26 | 10 |
+| 2 | Lantern flare | 3 | 30 | 13 |
+| 3 | Tuning fork | 5 | 38 | 16 |
+| 4 | Silver cane | 6 | 50 | 18 |
+
+The flare travels through the room. The other instruments strike the nearest visible foe within their reach and aiming cone. The shard works at close range and comes out automatically when an attack would cost more oil than you have.
+
+## Where to make changes
+
+The [Nitpick source](../npk/src) and [C source](../c/src) use matching module names. Update both implementations together.
+
+| Module | Responsibility |
+| --- | --- |
+| `main` | Options, main loop, pacing, recording and final digest |
+| `world_maps` | Sector polygons, matching portal edges, moving surfaces, spawns and fresh-run defaults |
+| `sim_game` | Input, collisions, AI, combat, screen transitions and state hashing |
+| `fixed_math` | [Coordinates, trigonometry, RNG and hashes](../research/01-FIXED-POINT-Q16-LOCKSTEP-AND-NPKCEE-SUBSET.md) |
+| `assets_proc`, `render_25d` | [Generated art, portal traversal, sprites and overlays](../research/02-25D-PORTAL-SECTOR-RENDERER-AND-LUCID-FLASH.md) |
+| `audio_synth`, `x11_linux` | [Mixer, device-independent output, input and display](../research/03-ZERO-DEP-LINUX-X11-WIRE-AND-PCM-PIPE.md) |
+| `demo_lump` | The 720-tic input sequence and capture times |
+
+Shared layouts and limits live in [world_types.npk](../npk/src/world_types.npk) and [noom.h](../c/include/noom.h). Each tic goes through input, simulation, rendering and synthesis in that order. The title, active play, ledger, discharge and pause have distinct screen modes.
+
+## Coverage and next steps
+
+The campaign and the five-build comparison, including npkcee, are implemented. The [standard replay](02-THREE-WAY-BENCHMARK-PROTOCOL.md) follows a route with one secret. Gameplay tests cover the other bookcase, a missed lift, long fights and both projectile and direct hits on the Warden. Useful extensions would be an all-folios replay and remappable controls. Neither is required to finish this campaign.

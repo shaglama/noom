@@ -27,6 +27,37 @@ pub func:active_colormap_id = int32(EngineState->:st) never fails {
     pass 0i32; // CMAP_GASLIGHT
 };
 
+// A segment between points in a convex sector cannot cross a wall.
+// Otherwise check both sides of each solid edge, including closed portals.
+func:clear_shot = bool(EngineState->:st, int64:idx) never fails {
+    Entity:e = st.entities[idx];
+    if (e.sector == st.player.sector) { pass true; }
+    int64:dx = (e.x - st.player.x) => int64;
+    int64:dy = (e.y - st.player.y) => int64;
+    int64:i = 0i64;
+    while (i < st.walls.count) decreases (st.walls.count - i) {
+        Wall:w = st.walls[i];
+        bool:solid = (w.portal_sec < 0i32) || (w.blocks_move != 0i32);
+        if (!solid) {
+            Sector:next_sec = st.sectors[w.portal_sec => int64];
+            solid = (next_sec.ceil_h - next_sec.floor_h) < 49152i32;
+        }
+        if (solid) {
+            int64:ax = (w.x0 - st.player.x) => int64;
+            int64:ay = (w.y0 - st.player.y) => int64;
+            int64:wx = (w.x1 - w.x0) => int64;
+            int64:wy = (w.y1 - w.y0) => int64;
+            int64:den = dx * wy - dy * wx;
+            int64:t = ax * wy - ay * wx;
+            int64:u = ax * dy - ay * dx;
+            if (((t > 0i64) && (t < den) && (u >= 0i64) && (u <= den)) ||
+                ((t < 0i64) && (t > den) && (u <= 0i64) && (u >= den))) { pass false; }
+        }
+        i = i + 1i64;
+    }
+    pass true;
+};
+
 // Checks whether moving a circle of `radius` to `(nx, ny)` from `cur_sec` is allowed across solid/portal walls.
 func:can_occupy_pos = bool(EngineState->:st, int32:cur_sec, int32:nx, int32:ny, int32:cur_z, int32:radius) never fails {
     int32:target_sec = raw find_sector_containing(@(st.sectors), @(st.walls), cur_sec, nx, ny);
@@ -69,8 +100,10 @@ func:can_occupy_pos = bool(EngineState->:st, int32:cur_sec, int32:nx, int32:ny, 
                         if (t_q16 > 65536i64) { t_q16 = 65536i64; }
                         int32:cx = w.x0 + (raw clamp_i64_to_i32(raw asr64(wx * t_q16, 16i32)));
                         int32:cy = w.y0 + (raw clamp_i64_to_i32(raw asr64(wy * t_q16, 16i32)));
-                        int32:dist = raw fx_hypot(nx - cx, ny - cy);
-                        if (dist < radius) {
+                        int64:dx = (nx - cx) => int64;
+                        int64:dy = (ny - cy) => int64;
+                        int64:r = radius => int64;
+                        if ((dx * dx + dy * dy) < (r * r)) {
                             pass false;
                         }
                     }
@@ -123,6 +156,28 @@ func:trigger_use_ahead = NIL(EngineState->:st, TrigTable->:trig) never fails {
         step = step + 1i32;
     }
     pass NIL;
+};
+
+func:awaken = NIL(EngineState->:st) never fails {
+    drop load_campaign_level(st, 4i32, false);
+    st.automap_on = 0i32;
+    st.pending_sfx = 1i32 << 10i32;
+    pass NIL;
+};
+
+// Returns true when the hit replaced the current map and invalidated entity indices.
+func:hit_foe = bool(EngineState->:st, int64:idx, int32:dmg) never fails {
+    st.entities[idx].hp = st.entities[idx].hp - dmg;
+    st.entities[idx].state = 3i32;
+    st.entities[idx].timer = 8i32;
+    st.pending_sfx = st.pending_sfx | (1i32 << 9i32);
+    if (st.entities[idx].hp > 0i32) { pass false; }
+    st.entities[idx].state = 4i32;
+    st.foes_dissolved = st.foes_dissolved + 1i32;
+    st.player.lucidity = raw clamp_i32(st.player.lucidity + 8i32, 0i32, 100i32);
+    if (st.entities[idx].kind != 4i32) { pass false; }
+    drop awaken(st);
+    pass true;
 };
 
 func:fire_player_instrument = NIL(EngineState->:st, TrigTable->:trig) never fails {
@@ -213,7 +268,7 @@ func:fire_player_instrument = NIL(EngineState->:st, TrigTable->:trig) never fail
                 int32:aim = raw bam12_atan2(dy, dx);
                 int32:adiff = (aim - st.player.angle) & 4095i32;
                 if (adiff > 2048i32) { adiff = 4096i32 - adiff; }
-                if (adiff <= cone_tol) {
+                if ((adiff <= cone_tol) && (raw clear_shot(st, i))) {
                     best_dist = dist;
                     best_idx = i;
                 }
@@ -223,21 +278,7 @@ func:fire_player_instrument = NIL(EngineState->:st, TrigTable->:trig) never fail
     }
 
     if (best_idx >= 0i64) {
-        st.entities[best_idx].hp = st.entities[best_idx].hp - dmg;
-        st.entities[best_idx].state = 3i32; // EST_PAIN
-        st.entities[best_idx].timer = 8i32;
-        st.pending_sfx = st.pending_sfx | (1i32 << 9i32); // SFX_FOE_HIT
-        if (st.entities[best_idx].hp <= 0i32) {
-            int32:dead_kind = st.entities[best_idx].kind;
-            st.entities[best_idx].state = 4i32; // EST_DISSOLVED
-            st.foes_dissolved = st.foes_dissolved + 1i32;
-            st.player.lucidity = raw clamp_i32(st.player.lucidity + 8i32, 0i32, 100i32);
-            if (dead_kind == 4i32) {
-                // Defeating THE PANOPTICON WARDEN shatters the fever delusion immediately into Act IV!
-                st.pending_sfx = st.pending_sfx | (1i32 << 10i32); // SFX_AWAKEN_CHORD
-                drop load_campaign_level(st, 4i32, false);
-            }
-        }
+        discard(raw hit_foe(st, best_idx, dmg));
     }
     pass NIL;
 };
@@ -291,6 +332,25 @@ func:update_sectors = NIL(EngineState->:st, TrigTable->:trig) never fails {
                         st.sectors[i].floor_h = st.sectors[i].target_h;
                         st.sectors[i].active = 2i32;
                         st.sectors[i].timer = 175i32;
+                    }
+                } else {
+                    if (st.sectors[i].active == 2i32) {
+                        if (st.sectors[i].timer > 0i32) {
+                            st.sectors[i].timer = st.sectors[i].timer - 1i32;
+                        } else {
+                            if (st.player.sector != (i =>! int32)) {
+                                st.sectors[i].active = 3i32;
+                                st.pending_sfx = st.pending_sfx | (1i32 << 6i32);
+                            }
+                        }
+                    } else {
+                        if (st.sectors[i].active == 3i32) {
+                            st.sectors[i].floor_h = st.sectors[i].floor_h - 3276i32;
+                            if (st.sectors[i].floor_h <= st.sectors[i].base_floor_h) {
+                                st.sectors[i].floor_h = st.sectors[i].base_floor_h;
+                                st.sectors[i].active = 0i32;
+                            }
+                        }
                     }
                 }
             } else {
@@ -373,21 +433,9 @@ func:update_entities = NIL(EngineState->:st, TrigTable->:trig) never fails {
                             int32:fk = st.entities[fi].kind;
                             if ((fk >= 1i32) && (fk <= 4i32) && (st.entities[fi].state != 4i32)) {
                                 if ((raw fx_hypot(nx - st.entities[fi].x, ny - st.entities[fi].y)) < 36044i32) {
-                                    st.entities[fi].hp = st.entities[fi].hp - st.entities[i].hp;
-                                    st.entities[fi].state = 3i32;
-                                    st.entities[fi].timer = 8i32;
+                                    int32:damage = st.entities[i].hp;
                                     st.entities[i].state = 4i32;
-                                    st.pending_sfx = st.pending_sfx | (1i32 << 9i32);
-                                    if (st.entities[fi].hp <= 0i32) {
-                                        int32:dk = st.entities[fi].kind;
-                                        st.entities[fi].state = 4i32;
-                                        st.foes_dissolved = st.foes_dissolved + 1i32;
-                                        if (dk == 4i32) {
-                                            st.pending_sfx = st.pending_sfx | (1i32 << 10i32);
-                                            drop load_campaign_level(st, 4i32, false);
-                                            pass NIL;
-                                        }
-                                    }
+                                    if (raw hit_foe(st, fi, damage)) { pass NIL; }
                                     break;
                                 }
                             }
@@ -417,7 +465,7 @@ func:update_entities = NIL(EngineState->:st, TrigTable->:trig) never fails {
                     int32:dx = st.player.x - st.entities[i].x;
                     int32:dy = st.player.y - st.entities[i].y;
                     int32:dist = raw fx_hypot(dx, dy);
-                    if (dist < 917504i32) {
+                    if ((dist < 917504i32) && (raw clear_shot(st, i))) {
                         int32:ang = raw bam12_atan2(dy, dx);
                         st.entities[i].angle = ang;
                         st.entities[i].state = 1i32;
@@ -470,6 +518,19 @@ func:update_entities = NIL(EngineState->:st, TrigTable->:trig) never fails {
         }}}
         i = i + 1i64;
     }
+
+    // Retire spent shots after iteration, preserving map entity indices and spawn order.
+    int64:keep = 0i64;
+    i = 0i64;
+    while (i < st.entities.count) decreases (st.entities.count - i) {
+        Entity:e = st.entities[i];
+        if ((e.state != 4i32) || ((e.kind != 8i32) && (e.kind != 9i32))) {
+            if (keep != i) { st.entities[keep] = e; }
+            keep = keep + 1i64;
+        }
+        i = i + 1i64;
+    }
+    drop list_truncate(@(st.entities), keep);
     pass NIL;
 };
 
@@ -479,6 +540,14 @@ pub func:sim_step = NIL(EngineState->:st, TrigTable->:trig, InputCmd:cmd) never 
     int32:cmd_fwd = raw clamp_i32(cmd.fwd, -128i32, 128i32);
     int32:cmd_strafe = raw clamp_i32(cmd.strafe, -128i32, 128i32);
     st.pending_sfx = 0i32;
+    if (st.screen_mode == (raw MODE_PAUSED())) {
+        if ((cmd.buttons & (raw BTN_PAUSE())) != 0u32) { st.screen_mode = raw MODE_PLAYING(); }
+        pass NIL;
+    }
+    if ((st.screen_mode == (raw MODE_PLAYING())) && ((cmd.buttons & (raw BTN_PAUSE())) != 0u32)) {
+        st.screen_mode = raw MODE_PAUSED();
+        pass NIL;
+    }
     st.tic = st.tic + 1i32;
 
     if (st.screen_mode == 0i32) {
@@ -651,8 +720,7 @@ pub func:sim_step = NIL(EngineState->:st, TrigTable->:trig, InputCmd:cmd) never 
             st.pending_sfx = st.pending_sfx | (1i32 << 8i32);
         } else {
             if (st.level_num == 3i32) {
-                st.pending_sfx = st.pending_sfx | (1i32 << 10i32);
-                drop load_campaign_level(st, 4i32, false);
+                drop awaken(st);
             } else {
                 if (st.campaign_complete == 0i32) {
                     st.campaign_complete = 1i32;

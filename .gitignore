@@ -10,3 +10,6 @@ build/
 *.pcm
 __pycache__/
 *.pyc
+
+# Native game captures used in the README
+!docs/frame_*.png

@@ -12,6 +12,8 @@ REQUIRED_FILES = [
     "LICENSE",
     "NOTICE",
     "README.md",
+    "docs/frame_0316.png",
+    "docs/frame_0416.png",
     "nitpick.toml",
     "research/01-FIXED-POINT-Q16-LOCKSTEP-AND-NPKCEE-SUBSET.md",
     "research/02-25D-PORTAL-SECTOR-RENDERER-AND-LUCID-FLASH.md",
@@ -39,6 +41,9 @@ REQUIRED_FILES = [
     "c/src/x11_linux.c",
     "c/src/main.c",
     "tests/test_noom_core.npk",
+    "tests/test_exports.py",
+    "tests/test_gameplay.c",
+    "scripts/play.sh",
     "tests/test_x11_mock_server.py",
     "scripts/build.sh",
     "scripts/ci_lockstep.sh",
@@ -87,6 +92,7 @@ def main() -> int:
     code_files = (
         list((ROOT / "npk" / "src").glob("*.npk"))
         + list((ROOT / "tests").glob("*.npk"))
+        + list((ROOT / "tests").glob("*.c"))
         + list((ROOT / "c" / "include").glob("*.h"))
         + list((ROOT / "c" / "src").glob("*.c"))
     )

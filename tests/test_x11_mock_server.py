@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
+import wave
 from pathlib import Path
 
 COOKIE_BYTES = b"\x4e\x4f\x4f\x4d\x51\x55\x49\x45\x54\x57\x41\x52\x44\x31\x31\x21"
@@ -73,7 +73,9 @@ def make_wm_delete_event(seq: int, wid: int) -> bytes:
 
 
 class MockX11Server:
-    def __init__(self, disp_num: int, sock_path: Path, enable_shm: bool) -> None:
+    def __init__(self, disp_num: int, sock_path: Path, enable_shm: bool, fifo: Path) -> None:
+        self.fifo = fifo
+        self.pcm = bytearray()
         self.disp_num = disp_num
         self.enable_shm = enable_shm
         # The socket lives in the caller's own temporary folder, never under /tmp/.X11-unix,
@@ -98,6 +100,8 @@ class MockX11Server:
         self.error: str | None = None
 
     def serve_one(self) -> None:
+        # Drain at frame fences so a fast benchmark cannot outrun the reader.
+        reader = os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
         shm_addr: int | None = None
         shm_size = 640 * 400 * 4
         try:
@@ -167,7 +171,7 @@ class MockX11Server:
                         wid = struct.unpack("<I", payload[:4])[0]
                         ww, wh = struct.unpack("<HH", payload[12:16])
                         ev_mask = struct.unpack("<I", payload[32:36])[0]
-                        if (ev_mask & 0x4C) == 0x4C:
+                        if (ev_mask & 0x20004C) == 0x20004C:
                             self.pointer_mask_verified = True
                         shm_size = ww * wh * 4
                         self.created_window = True
@@ -223,28 +227,44 @@ class MockX11Server:
                     elif opcode == 43:  # GetInputFocus (sync fence)
                         if self.mapped_window and (self.shm_put_count > 0 or self.core_put_count > 0):
                             frames_presented += 1
+                            # Exercise a disconnected reader on frame 3. The next tic must reconnect.
+                            if frames_presented == 3:
+                                reader = os.open(self.fifo, os.O_RDONLY | os.O_NONBLOCK)
+                            else:
+                                self.pcm.extend(os.read(reader, 2520))
                             if frames_presented == 1:
-                                # Click LMB on Title Screen to enter Act I + move mouse right (+42 px) + scroll wheel!
+                                # A tap can begin and end between polls. Wheel up selects Ward II.
                                 conn.sendall(make_button_event(4, 1, seq, wid, ww // 2, wh // 2))
+                                conn.sendall(make_button_event(5, 1, seq, wid, ww // 2, wh // 2))
                                 conn.sendall(make_motion_event(seq, wid, (ww // 2) + 42, wh // 2))
                                 conn.sendall(make_button_event(4, 4, seq, wid, ww // 2, wh // 2))
                             elif frames_presented == 2:
-                                conn.sendall(make_button_event(5, 1, seq, wid, ww // 2, wh // 2))
-                                conn.sendall(make_key_event(2, 25, seq, wid))  # W
-                                conn.sendall(make_key_event(2, 41, seq, wid))  # F (Lucid)
-                                conn.sendall(make_key_event(2, 23, seq, wid))  # Tab (Automap)
-                                conn.sendall(make_motion_event(seq, wid, (ww // 2) - 30, wh // 2))
+                                os.close(reader)
+                                reader = -1
+                                for key in (25, 50, 24, 41, 23):  # W, Shift+Q, F and Tab
+                                    conn.sendall(make_key_event(2, key, seq, wid))
+                                # Coalesced and split motion must turn the same amount.
+                                if self.enable_shm:
+                                    conn.sendall(make_motion_event(seq, wid, ww // 2 - 15, wh // 2))
+                                conn.sendall(make_motion_event(seq, wid, ww // 2 - 30, wh // 2))
                             elif frames_presented == 3:
-                                conn.sendall(make_key_event(3, 25, seq, wid))
-                                conn.sendall(make_key_event(3, 41, seq, wid))
-                                conn.sendall(make_key_event(3, 23, seq, wid))
-                            elif frames_presented >= 5 and not sent_quit:
+                                if self.enable_shm:
+                                    conn.sendall(struct.pack("<BBHI24x", 10, 0, seq, wid))  # FocusOut
+                                else:
+                                    for key in (25, 50, 24, 41, 23):
+                                        conn.sendall(make_key_event(3, key, seq, wid))
+                            if frames_presented in (3, 5):
+                                conn.sendall(make_key_event(2, 33, seq, wid))  # P
+                                conn.sendall(make_key_event(3, 33, seq, wid))
+                            if frames_presented >= 8 and not sent_quit:
                                 conn.sendall(make_wm_delete_event(seq, wid))
                                 sent_quit = True
                         conn.sendall(make_reply(seq, 1, wid))
         except Exception as exc:
             self.error = f"{type(exc).__name__}: {exc}"
         finally:
+            if reader >= 0:
+                os.close(reader)
             if shm_addr is not None:
                 libc.shmdt(ctypes.c_void_p(shm_addr))
             self.srv.close()
@@ -252,7 +272,7 @@ class MockX11Server:
                 self.sock_path.unlink()
 
 
-def run_case(exe: Path, disp_num: int, enable_shm: bool) -> None:
+def run_case(exe: Path, disp_num: int, enable_shm: bool) -> bytes:
     with tempfile.TemporaryDirectory(prefix="noom_x11_") as td:
         tdir = Path(td)
         xauth = tdir / "Xauthority"
@@ -260,40 +280,12 @@ def run_case(exe: Path, disp_num: int, enable_shm: bool) -> None:
         fifo = tdir / "audio.pcm"
         os.mkfifo(fifo)
 
-        pcm_received = 0
-        stop_fifo = False
-
-        def drain_fifo() -> None:
-            nonlocal pcm_received
-            rfd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
-            try:
-                while not stop_fifo:
-                    try:
-                        data = os.read(rfd, 8192)
-                        if data:
-                            pcm_received += len(data)
-                        else:
-                            time.sleep(0.005)
-                    except BlockingIOError:
-                        time.sleep(0.005)
-            finally:
-                while True:
-                    try:
-                        tail = os.read(rfd, 8192)
-                        if not tail:
-                            break
-                        pcm_received += len(tail)
-                    except BlockingIOError:
-                        break
-                os.close(rfd)
-
-        ft = threading.Thread(target=drain_fifo, daemon=True)
-        ft.start()
-
+        trace = tdir / "live.tsv"
+        recording = tdir / "live.wav"
         sock_path = tdir / f"X{disp_num}"
         if len(os.fsencode(str(sock_path))) > 107:
             raise RuntimeError(f"socket path too long for AF_UNIX (use a shorter TMPDIR): {sock_path}")
-        mock = MockX11Server(disp_num, sock_path, enable_shm=enable_shm)
+        mock = MockX11Server(disp_num, sock_path, enable_shm, fifo)
         st = threading.Thread(target=mock.serve_one, daemon=True)
         st.start()
 
@@ -306,15 +298,14 @@ def run_case(exe: Path, disp_num: int, enable_shm: bool) -> None:
         if not enable_shm:
             env["NOOM_DISABLE_SHM"] = "1"
         proc = subprocess.run(
-            [str(exe), "--scale", "2", "--grab-mouse", "--audio-fifo", str(fifo), "--bench"],
+            [str(exe), "--scale", "2", "--grab-mouse", "--audio-fifo", str(fifo), "--bench",
+             "--trace-hashes", str(trace), "--dump-wav", str(recording)],
             env=env,
             capture_output=True,
             text=True,
             timeout=10.0,
         )
         st.join(timeout=3.0)
-        stop_fifo = True
-        ft.join(timeout=1.0)
 
         mode_name = "MIT-SHM" if enable_shm else "Core-PutImage"
         if mock.error:
@@ -332,11 +323,21 @@ def run_case(exe: Path, disp_num: int, enable_shm: bool) -> None:
             assert mock.core_put_count >= 5, f"{exe.name}: expected >=5 PutImage strips, got {mock.core_put_count}"
         assert mock.nonzero_pixels_verified, f"{exe.name} ({mode_name}): zero pixels in framebuffer!"
         assert mock.clean_destroy, f"{exe.name} ({mode_name}): DestroyWindow not sent on WM_DELETE_WINDOW"
-        assert pcm_received >= 2520 * 4, f"{exe.name} ({mode_name}): expected >=10080 PCM bytes on FIFO, got {pcm_received}"
+        rows = [line.split("\t") for line in trace.read_text().splitlines()[1:]]
+        assert [int(r[1]) for r in rows] == [0, 1, 1, 4, 4, 1, 1, 1], rows
+        assert all(r[2] == "2" for r in rows[1:]), rows
+        assert rows[3][3:] == rows[4][3:], "state, pixels or audio changed during pause"
+        with wave.open(str(recording)) as wav:
+            pcm = wav.readframes(wav.getnframes())
+        assert len(pcm) == 8 * 2520
+        assert pcm[3 * 2520:5 * 2520] == bytes(2 * 2520), "paused audio was not silent"
+        assert any(pcm[6 * 2520:]), "sound never resumed"
+        assert mock.pcm == pcm[:2 * 2520] + pcm[3 * 2520:], "FIFO did not reconnect cleanly"
         print(
             f"  [OK] {exe.name:14s} | {mode_name:13s} | cookie=OK | warps={mock.warp_pointer_count} "
-            f"| shm_frames={mock.shm_put_count} | put_strips={mock.core_put_count} | fifo_pcm={pcm_received}B | WM_DELETE=OK"
+            f"| shm_frames={mock.shm_put_count} | put_strips={mock.core_put_count} | fifo_pcm={len(mock.pcm)}B | WM_DELETE=OK"
         )
+        return trace.read_bytes()
 
 
 def main() -> int:
@@ -346,10 +347,10 @@ def main() -> int:
     npk_exe = Path(sys.argv[1]).resolve()
     c_exe = Path(sys.argv[2]).resolve()
     base_disp = 77 + (os.getpid() % 17)
-    run_case(npk_exe, base_disp, enable_shm=True)
-    run_case(npk_exe, base_disp + 1, enable_shm=False)
-    run_case(c_exe, base_disp + 2, enable_shm=True)
-    run_case(c_exe, base_disp + 3, enable_shm=False)
+    reference = run_case(npk_exe, base_disp, enable_shm=True)
+    for offset, (exe, shm) in enumerate(((npk_exe, False), (c_exe, True), (c_exe, False)), 1):
+        trace = run_case(exe, base_disp + offset, enable_shm=shm)
+        assert trace == reference, f"{exe.name} input trace diverged with MIT-SHM={shm}"
     return 0
 
 

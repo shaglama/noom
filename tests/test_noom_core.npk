@@ -110,6 +110,76 @@ func:verify_act_geometry = bool(EngineState->:st, int32:act) never fails {
     pass true;
 };
 
+// Exercise paths the straight-through tour never takes.
+func:verify_gameplay = bool(EngineState->:st, TrigTable->:trig, RenderBuffers->:rb, AssetBank->:ab) never fails {
+    InputCmd:idle = InputCmd{ fwd: 0i32, strafe: 0i32, turn: 0i32, buttons: 0u32, weapon_req: -1i32 };
+    InputCmd:fire = InputCmd{ fwd: 0i32, strafe: 0i32, turn: 0i32, buttons: 1u32, weapon_req: 3i32 };
+    InputCmd:use_cmd = InputCmd{ fwd: 0i32, strafe: 0i32, turn: 0i32, buttons: 2u32, weapon_req: -1i32 };
+
+    // The iron gate blocks the cane, the foe's view, and the entire sprite.
+    drop load_campaign_level(st, 1i32, true);
+    st.screen_mode = raw MODE_PLAYING();
+    st.player.y = -5i32 * 65536i32;
+    st.entities[0i64].state = 4i32;
+    drop render_frame(rb, ab, st, trig);
+    uint64:closed = raw hash_framebuffer(rb);
+    st.entities[5i64].state = 4i32;
+    drop render_frame(rb, ab, st, trig);
+    if ((raw hash_framebuffer(rb)) != closed) { pass false; }
+    st.entities[5i64].state = 0i32;
+    drop sim_step(st, trig, fire);
+    if ((st.entities[5i64].hp != 45i32) || (st.entities[5i64].state != 0i32)) { pass false; }
+    drop sim_step(st, trig, use_cmd);
+    if ((st.banner_id != 5i32) || (st.sectors[3i64].active != 0i32)) { pass false; }
+    st.player.has_key = 1i32;
+    drop sim_step(st, trig, use_cmd);
+    int32:i = 0i32;
+    while (i < 24i32) decreases (24i32 - i) {
+        drop sim_step(st, trig, idle);
+        i = i + 1i32;
+    }
+    if ((st.sectors[3i64].active != 2i32) || (st.entities[5i64].state != 1i32)) { pass false; }
+    drop sim_step(st, trig, fire);
+    if (st.foes_dissolved != 1i32) { pass false; }
+
+    // Trigger the lift from the gallery, miss it, wait for its return, then ride it.
+    drop load_campaign_level(st, 2i32, true);
+    st.player.sector = 1i32;
+    st.player.y = -13i32 * 65536i32;
+    drop sim_step(st, trig, use_cmd);
+    if (st.sectors[4i64].active != 1i32) { pass false; }
+    i = 0i32;
+    while (i < 210i32) decreases (210i32 - i) {
+        drop sim_step(st, trig, idle);
+        i = i + 1i32;
+    }
+    if ((st.sectors[4i64].active != 0i32) || (st.sectors[4i64].floor_h != st.sectors[4i64].base_floor_h)) { pass false; }
+    st.player.y = -16i32 * 65536i32;
+    st.player.sector = 4i32;
+    i = 0i32;
+    while (i < 210i32) decreases (210i32 - i) {
+        drop sim_step(st, trig, idle);
+        i = i + 1i32;
+    }
+    if ((st.sectors[4i64].active != 2i32) || (st.player.z != st.sectors[4i64].target_h)) { pass false; }
+
+    // Keep the Warden firing well past 512 cumulative spawns, then break the fever.
+    drop load_campaign_level(st, 3i32, true);
+    i = 0i32;
+    while (i < 20000i32) decreases (20000i32 - i) {
+        drop sim_step(st, trig, idle);
+        if (st.entities.count > 16i64) { pass false; }
+        i = i + 1i32;
+    }
+    if (st.player.hp >= 100i32) { pass false; }
+    drop load_campaign_level(st, 3i32, true);
+    st.entities[0i64].hp = 50i32;
+    st.automap_on = 1i32;
+    drop sim_step(st, trig, fire);
+    if ((st.level_num != 4i32) || (st.automap_on != 0i32) || (st.pending_sfx != (1i32 << 10i32))) { pass false; }
+    pass true;
+};
+
 func:main = int32(cstring[]:argv) {
     if (argv.len < 0i64) { exit 1i32; }
     int32:nk = raw nikos_proof_harness();
@@ -165,20 +235,26 @@ func:main = int32(cstring[]:argv) {
     AudioState:au = raw init_audio_state();
     List<int16>:pcm = raw list_init::<int16>(1260i64);
 
-    // Verify rendering across all 4 screen modes (Title, Playing, Intermission, Epilogue)
+    if (!(raw verify_gameplay(@st, @trig, @rb, @ab))) {
+        drop err_ln("FAIL: gate, visibility, lift, projectile lifetime or awakening regression");
+        exit 16i32;
+    }
+
+    // Verify rendering across all five screen modes.
     int32:m = 0i32;
-    while (m < 4i32) decreases (4i32 - m) {
+    while (m < 5i32) decreases (5i32 - m) {
         st.screen_mode = m;
         drop render_frame(@rb, @ab, @st, @trig);
         m = m + 1i32;
     }
+    st.screen_mode = raw MODE_PLAYING();
     drop audio_mix_tic(@au, @st, @pcm);
     if ((rb.fb_idx.count != 64000i64) || (pcm.count != 1260i64)) {
         drop err_ln("FAIL: Framebuffer or PCM tic buffer dimensions");
         exit 15i32;
     }
 
-    drop out_ln("PASS: all noom-npk v1.1 math, 16-sprite assets, skyboxes, secret portals, 4 UI modes & 3-voice PCM invariants verified.");
+    drop out_ln("PASS: all noom-npk v1.1 math, 16-sprite assets, skyboxes, secret portals, 5 UI modes, gameplay & 3-voice PCM invariants verified.");
     exit 0i32;
 };
 

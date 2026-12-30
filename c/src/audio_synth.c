@@ -52,6 +52,10 @@ static void spawn_sfx_voice(AudioState *au, int32_t sfx_id) {
 }
 
 void audio_mix_tic(AudioState *au, const EngineState *st, int16_t pcm_out[1260]) {
+    if (st->screen_mode == MODE_PAUSED) {
+        memset(pcm_out, 0, 1260U * sizeof(int16_t));
+        return;
+    }
     int32_t mask = st->pending_sfx;
     for (int32_t sid = 1; sid <= 10; sid++) {
         if ((mask & (1 << sid)) != 0) {

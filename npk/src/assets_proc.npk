@@ -440,6 +440,19 @@ func:build_sprites = List<uint8>() never fails {
                     else { if (coat) {
                         if ((cx <= 1i32) && (y < 22i32)) { px = 78u8; } else { px = (10i32 + (cx & 3i32)) =>! uint8; }
                     }}}}}
+                    // Cracked porcelain mask, high collar, brass buttons and a gloved sword hand.
+                    int32:row = y - by_off;
+                    if (head && (cx == 4i32) && ((row == 3i32) || (row >= 9i32))) { px = 0u8; }
+                    if (head && (cx == 3i32) && (row >= 4i32)) { px = 143u8; }
+                    if ((row == 6i32) && (cx >= 1i32) && (cx <= 3i32)) { px = 4u8; }
+                    if (eyes) { px = 222u8; }
+                    if ((row == 9i32) && (cx <= 1i32)) { px = 39u8; }
+                    if ((y >= 12i32) && (y <= 17i32) && (cx == 17i32 - y)) { px = 148u8; }
+                    if ((y >= 18i32) && (y <= 26i32) && (cx == 0i32) && (y % 3i32 == 0i32)) { px = 123u8; }
+                    if ((y >= 13i32) && (y <= 21i32) && (cx >= 5i32) && (cx <= 7i32)) { px = 19u8; }
+                    if ((y >= 15i32) && (y <= 17i32) && (x >= 22i32) && (x <= 24i32)) { px = 46u8; }
+                    if ((y == 14i32) && (x >= 21i32) && (x <= 26i32)) { px = 118u8; }
+                    if (blade && (x == 23i32) && (y < 14i32)) { px = 158u8; }
                 } else {
                 if ((sid == 1i32) || (sid == 13i32)) {
                     // SPR_SENTINEL (Frame A & swung-pendulum Frame B)
@@ -454,6 +467,12 @@ func:build_sprites = List<uint8>() never fails {
                         if ((x == 16i32) || (y == 9i32) || (y == 23i32)) { px = 98u8; }
                         else { px = (108i32 + ((x + y) & 7i32)) =>! uint8; }
                     }}
+                    // Recessed dial, swinging bob and bright escapement.
+                    if (helm && (y == 5i32)) { px = 4u8; }
+                    if ((y == 5i32) && (cx == 2i32)) { px = 254u8; }
+                    if (torso && (cx < 5i32) && (y > 10i32) && (y < 22i32) && !core) { px = 37u8; }
+                    if (core && (x == pend_x) && (y == 15i32)) { px = 159u8; }
+                    if (torso && (cx == 6i32)) { px = 122u8; }
                 } else {
                 if ((sid == 2i32) || (sid == 14i32)) {
                     // SPR_APPARITION (Frame A & billowing spectral hem Frame B)
@@ -464,6 +483,11 @@ func:build_sprites = List<uint8>() never fails {
                     bool:eyes2 = (y == 9i32) && ((x == 14i32) || (x == 18i32));
                     if (eyes2) { px = 126u8; }
                     else { if (shroud) { px = (236i32 + ((28i32 - y) / 2i32)) =>! uint8; } }
+                    // Open hood and torn folds.
+                    if ((y >= 7i32) && (y <= 12i32) && (cx <= 3i32) && (cx + y < 14i32)) { px = 3u8; }
+                    if (eyes2) { px = 127u8; }
+                    if (shroud && (y >= 14i32) && ((cx + tatter) % 4i32 == 1i32)) { px = 233u8; }
+                    if ((y >= 12i32) && (y <= 17i32) && (cx == y - 8i32)) { px = 251u8; }
                 } else {
                 if (sid == 3i32) {
                     // SPR_WARDEN
@@ -474,6 +498,15 @@ func:build_sprites = List<uint8>() never fails {
                     if (lanterns || visor) { px = 252u8; }
                     else { if (crown) { px = 114u8; }
                     else { if (body3) { px = (72i32 + (cx * 2i32)) =>! uint8; } }}
+                    // A gilded chain and the Warden's single unblinking eye.
+                    if (body3 && (y < 11i32) && (cx <= 5i32)) { px = 3u8; }
+                    if (visor) { px = 127u8; }
+                    if ((y >= 7i32) && (y <= 9i32) && (cx == 0i32)) { px = 254u8; }
+                    if ((y >= 11i32) && (y <= 17i32) && (cx == 17i32 - y)) { px = 123u8; }
+                    if ((y >= 17i32) && (y <= 28i32) && (cx == 0i32)) { px = 111u8; }
+                    if ((y == 18i32) && (cx <= 1i32)) { px = 159u8; }
+                    if (lanterns && (cx == 9i32) && (y != 16i32)) { px = 127u8; }
+                    if (body3 && (y == 29i32)) { px = 116u8; }
                 } else {
                 if (sid == 4i32) {
                     // SPR_COATRACK

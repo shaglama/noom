@@ -9,7 +9,11 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 mkdir -p "${BUILD_DIR}"
 
 NPKC="${NPKC:-$(command -v npkc || echo npkc)}"
-NPKRT_O="${NPKRT_O:-$(dirname "${NPKC}")/npkrt.o}"
+if [[ -z "${NPKRT_O:-}" ]]; then
+  NPKRT_O="$(dirname "${NPKC}")/npkrt.o"
+  if [[ ! -f "$NPKRT_O" ]]; then NPKRT_O="$(dirname "${NPKC}")/../lib/nitpick/npkrt.o"; fi
+fi
+if [[ -d /usr/lib/llvm-20/bin ]]; then export PATH="$PATH:/usr/lib/llvm-20/bin"; fi
 OPT="${OPT:-$(command -v opt || echo opt)}"
 LLC="${LLC:-$(command -v llc || echo llc)}"
 LLD="${LLD:-$(command -v ld.lld || echo ld.lld)}"

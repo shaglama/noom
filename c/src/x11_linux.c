@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -205,17 +206,29 @@ static size_t read_xauth_cookie(const char *disp_num_str, uint8_t cookie_out[64]
 static void handle_x11_event(X11Client *x, const uint8_t ev[32]) {
     uint8_t ev_type = ev[0] & 127U;
     uint8_t detail  = ev[1];
+    if (ev_type == 10U) {
+        /* FocusOut can swallow releases when the player changes windows. */
+        memset(x->keys, 0, sizeof(x->keys));
+        x->mouse_btns = 0U;
+        x->mouse_dx_accum = 0;
+        x->wheel_delta = 0;
+        x->has_last_mouse = false;
+        if (x->mouse_grabbed) { x11_set_mouse_grab(x, false); }
+        return;
+    }
+    /* Keep a tap until the next poll even if both events arrived during one frame.
+     * Key bits 0/1 are held/pressed, mouse bits 0..2/3..5 play the same roles. */
     if (ev_type == 2U) {
-        x->keys[detail] = 1U;
-        if ((detail == 9U) || ((detail == 24U) && (x->keys[50] != 0U))) {
+        x->keys[detail] = 3U;
+        if (detail == 9U) {
             x->should_quit = true;
         }
     } else if (ev_type == 3U) {
-        x->keys[detail] = 0U;
+        x->keys[detail] &= 2U;
     } else if (ev_type == 4U) {
-        if (detail == 1U) { x->mouse_btns |= 1U; }
-        if (detail == 2U) { x->mouse_btns |= 2U; }
-        if (detail == 3U) { x->mouse_btns |= 4U; }
+        if (detail == 1U) { x->mouse_btns |= 9U; }
+        if (detail == 2U) { x->mouse_btns |= 18U; }
+        if (detail == 3U) { x->mouse_btns |= 36U; }
         if (detail == 4U) { x->wheel_delta += 1; }
         if (detail == 5U) { x->wheel_delta -= 1; }
     } else if (ev_type == 5U) {
@@ -230,9 +243,10 @@ static void handle_x11_event(X11Client *x, const uint8_t ev[32]) {
         if (x->mouse_grabbed) {
             if (x->ignore_warp_event && (ex == cx) && (ey == cy)) {
                 x->ignore_warp_event = false;
-            } else {
-                x->mouse_dx_accum += (ex - cx);
                 x->last_mouse_x = cx;
+            } else {
+                x->mouse_dx_accum += (ex - x->last_mouse_x);
+                x->last_mouse_x = ex;
                 x->has_last_mouse = true;
             }
         } else {
@@ -418,7 +432,7 @@ X11Client x11_connect_window(const char *title, int32_t scale, bool grab_mouse) 
     put_u32_le(cw, 24, root_vis);
     put_u32_le(cw, 28, 2050U);
     put_u32_le(cw, 32, black_pix);
-    put_u32_le(cw, 36, 163919U); /* 0x2804F: Key/Button/PointerMotion/Exposure/StructureNotify */
+    put_u32_le(cw, 36, 2261071U); /* 0x22804F: Key/Button/PointerMotion/Exposure/StructureNotify/FocusChange */
 
     cw[40] = 55U; /* CreateGC */
     put_u16_le(cw, 42, 4);
@@ -603,7 +617,7 @@ InputCmd x11_poll_cmd(X11Client *x, int32_t cur_weapon) {
     if (now_m && !x->prev_mgrab && x->connected && !x->should_quit) {
         x11_set_mouse_grab(x, !x->mouse_grabbed);
     }
-    x->prev_mgrab = now_m;
+    x->prev_mgrab = (x->keys[58] & 1U) != 0U;
 
     int32_t fwd = 0;
     int32_t strf = 0;
@@ -628,29 +642,33 @@ InputCmd x11_poll_cmd(X11Client *x, int32_t cur_weapon) {
     }
 
     if ((x->keys[50] != 0U) || (x->keys[62] != 0U)) { btns |= 16U; }
-    if ((x->keys[65] != 0U) || (x->keys[37] != 0U) || ((x->mouse_btns & 1U) != 0U)) {
+    if ((x->keys[65] != 0U) || (x->keys[37] != 0U) || ((x->mouse_btns & 9U) != 0U)) {
         btns |= 1U;
     }
 
     bool now_start = (x->keys[36] != 0U) || (x->keys[104] != 0U);
     if (now_start && !x->prev_start) { btns |= 32U; }
-    x->prev_start = now_start;
+    x->prev_start = ((x->keys[36] | x->keys[104]) & 1U) != 0U;
 
     bool now_use = (x->keys[26] != 0U);
-    bool now_rmb = ((x->mouse_btns & 4U) != 0U);
+    bool now_rmb = ((x->mouse_btns & 36U) != 0U);
     if ((now_use && !x->prev_use) || (now_rmb && !x->prev_rmb)) { btns |= 2U; }
-    x->prev_use = now_use;
-    x->prev_rmb = now_rmb;
+    x->prev_use = (x->keys[26] & 1U) != 0U;
+    x->prev_rmb = (x->mouse_btns & 4U) != 0U;
 
     bool now_luc = (x->keys[41] != 0U);
-    bool now_mmb = ((x->mouse_btns & 2U) != 0U);
+    bool now_mmb = ((x->mouse_btns & 18U) != 0U);
     if ((now_luc && !x->prev_lucid) || (now_mmb && !x->prev_mmb)) { btns |= 4U; }
-    x->prev_lucid = now_luc;
-    x->prev_mmb = now_mmb;
+    x->prev_lucid = (x->keys[41] & 1U) != 0U;
+    x->prev_mmb = (x->mouse_btns & 2U) != 0U;
+
+    bool now_pause = (x->keys[33] != 0U);
+    if (now_pause && !x->prev_pause) { btns |= BTN_PAUSE; }
+    x->prev_pause = (x->keys[33] & 1U) != 0U;
 
     bool now_tab = (x->keys[23] != 0U);
     if (now_tab && !x->prev_tab) { btns |= 8U; }
-    x->prev_tab = now_tab;
+    x->prev_tab = (x->keys[23] & 1U) != 0U;
 
     if (x->wheel_delta != 0) {
         wreq = (cur_weapon + x->wheel_delta) & 3;
@@ -660,6 +678,8 @@ InputCmd x11_poll_cmd(X11Client *x, int32_t cur_weapon) {
     if (x->keys[11] != 0U) { wreq = 1; }
     if (x->keys[12] != 0U) { wreq = 2; }
     if (x->keys[13] != 0U) { wreq = 3; }
+    x->mouse_btns &= 7U;
+    for (int32_t k = 0; k < 256; k++) { x->keys[k] &= 1U; }
 
     InputCmd cmd = { fwd, strf, turn, btns, wreq };
     return cmd;
@@ -795,37 +815,40 @@ void x11_close_window(X11Client *x) {
 }
 
 AudioPipe audio_pipe_init(const char *fifo_path) {
-    AudioPipe ap = { -1, false };
-    if (!fifo_path || fifo_path[0] == '\0') { return ap; }
-    int fd = open(fifo_path, O_WRONLY | O_NONBLOCK);
-    if (fd < 0) { return ap; }
-    struct stat sb;
-    if ((fstat(fd, &sb) != 0) || !S_ISFIFO(sb.st_mode)) {
-        /* Refuse anything that is not a FIFO: a regular file given here would be overwritten. */
-        fprintf(stderr, "warning: --audio-fifo path is not a FIFO; audio stream disabled\n");
-        close(fd);
-        return ap;
-    }
-    ap.pipe_fd = fd;
-    ap.active = true;
+    AudioPipe ap = { fifo_path, -1 };
+    /* A disappearing audio reader should leave the game running. */
+    if (fifo_path && fifo_path[0]) { (void)signal(SIGPIPE, SIG_IGN); }
     return ap;
 }
 
+void audio_pipe_close(AudioPipe *ap) {
+    if (ap->pipe_fd >= 0) {
+        close(ap->pipe_fd);
+        ap->pipe_fd = -1;
+    }
+}
+
 void audio_pipe_write_tic(AudioPipe *ap, const int16_t pcm_s16[1260]) {
-    if (!ap->active || ap->pipe_fd < 0) { return; }
+    if (!ap->fifo_path || !ap->fifo_path[0]) { return; }
+    if (ap->pipe_fd < 0) {
+        int fd = open(ap->fifo_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) { return; }
+        struct stat sb;
+        if ((fstat(fd, &sb) != 0) || !S_ISFIFO(sb.st_mode)) {
+            fprintf(stderr, "warning: --audio-fifo path is not a FIFO; audio stream disabled\n");
+            close(fd);
+            ap->fifo_path = NULL;
+            return;
+        }
+        ap->pipe_fd = fd;
+    }
     uint8_t buf[2520];
     for (size_t i = 0; i < 1260U; i++) {
         put_u16_le(buf, i * 2U, (int32_t)pcm_s16[i]);
     }
-    ssize_t _ignored = write(ap->pipe_fd, buf, sizeof(buf));
-    (void)_ignored;
-}
-
-void audio_pipe_close(AudioPipe *ap) {
-    if (ap->active && ap->pipe_fd >= 0) {
-        close(ap->pipe_fd);
-        ap->pipe_fd = -1;
-        ap->active = false;
+    /* One atomic write per tic. Drop a tic on backpressure, reopen on disconnect. */
+    if (write(ap->pipe_fd, buf, sizeof(buf)) < 0 && errno == EPIPE) {
+        audio_pipe_close(ap);
     }
 }
 
@@ -843,8 +866,7 @@ bool write_ppm_frame(const char *path, const uint8_t fb_idx[64000], const uint32
     }
     bool ok = (fwrite(rgb_buf, 1U, 192000U, fp) == 192000U);
     free(rgb_buf);
-    fclose(fp);
-    return ok;
+    return (fclose(fp) == 0) && ok;
 }
 
 bool write_wav_file(const char *path, const int16_t *all_pcm, size_t sample_count) {
@@ -874,6 +896,5 @@ bool write_wav_file(const char *path, const int16_t *all_pcm, size_t sample_coun
     }
     bool ok = (data_bytes == 0U) || (fwrite(pbuf, 1U, data_bytes, fp) == data_bytes);
     free(pbuf);
-    fclose(fp);
-    return ok;
+    return (fclose(fp) == 0) && ok;
 }
