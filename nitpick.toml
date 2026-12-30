@@ -3,12 +3,12 @@ name = "noom"
 version = "1.1.0"
 edition = "2026"
 license = "Apache-2.0"
-description = "The Quiet Ward (Director's Cut) — a clean-room 2.5D Victorian asylum FPS written twice (pure Nitpick + zero-dependency ISO C17) for 3-way frame-for-frame lockstep benchmarking across npkc, npkcee, and clang/gcc."
+description = "The Quiet Ward — an original 2.5D shooter and deterministic compiler benchmark in Nitpick and C17, with software portal rendering and synthesized stereo audio."
 authors = ["shaglama", "Gemini 4 Carbon"]
 
 [compiler]
 extra_picky = "no-wildx"
-nitpick_verified_commit = "3f8b455"
+nitpick_verified_commit = "2ab8d2c4b258d516400371dc8211d513b915d3cf"
 llvm_version = "20.1.8"
 
 [limits]

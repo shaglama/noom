@@ -23,6 +23,35 @@ int32_t active_colormap_id(const EngineState *st) {
     return 0;
 }
 
+/* A segment between points in a convex sector cannot cross a wall.
+ * Otherwise check both sides of each solid edge, including closed portals. */
+static bool clear_shot(const EngineState *st, int32_t idx) {
+    Entity e = st->entities[idx];
+    if (e.sector == st->player.sector) { return true; }
+    int64_t dx = e.x - st->player.x;
+    int64_t dy = e.y - st->player.y;
+    for (int32_t i = 0; i < st->wall_count; i++) {
+        Wall w = st->walls[i];
+        bool solid = (w.portal_sec < 0) || (w.blocks_move != 0);
+        if (!solid) {
+            Sector next_sec = st->sectors[w.portal_sec];
+            solid = (next_sec.ceil_h - next_sec.floor_h) < 49152;
+        }
+        if (solid) {
+            int64_t ax = w.x0 - st->player.x;
+            int64_t ay = w.y0 - st->player.y;
+            int64_t wx = w.x1 - w.x0;
+            int64_t wy = w.y1 - w.y0;
+            int64_t den = dx * wy - dy * wx;
+            int64_t t = ax * wy - ay * wx;
+            int64_t u = ax * dy - ay * dx;
+            if (((t > 0) && (t < den) && (u >= 0) && (u <= den)) ||
+                ((t < 0) && (t > den) && (u <= 0) && (u >= den))) { return false; }
+        }
+    }
+    return true;
+}
+
 static bool can_occupy_pos(const EngineState *st, int32_t cur_sec, int32_t nx, int32_t ny, int32_t cur_z, int32_t radius) {
     int32_t target_sec = find_sector_containing(st->sectors, st->sector_count, st->walls, cur_sec, nx, ny);
     if (!point_in_sector(st->sectors, st->sector_count, st->walls, target_sec, nx, ny)) {
@@ -59,8 +88,9 @@ static bool can_occupy_pos(const EngineState *st, int32_t cur_sec, int32_t nx, i
                         if (t_q16 > 65536) { t_q16 = 65536; }
                         int32_t cx = w.x0 + clamp_i64_to_i32(asr64(wx * t_q16, 16));
                         int32_t cy = w.y0 + clamp_i64_to_i32(asr64(wy * t_q16, 16));
-                        int32_t dist = fx_hypot(nx - cx, ny - cy);
-                        if (dist < radius) {
+                        int64_t dx = nx - cx;
+                        int64_t dy = ny - cy;
+                        if ((dx * dx + dy * dy) < (int64_t)radius * radius) {
                             return false;
                         }
                     }
@@ -105,6 +135,27 @@ static void trigger_use_ahead(EngineState *st, const TrigTable *trig) {
             }
         }
     }
+}
+
+static void awaken(EngineState *st) {
+    load_campaign_level(st, 4, false);
+    st->automap_on = 0;
+    st->pending_sfx = 1 << 10;
+}
+
+/* Returns true when the hit replaced the current map and invalidated entity indices. */
+static bool hit_foe(EngineState *st, int32_t idx, int32_t dmg) {
+    st->entities[idx].hp -= dmg;
+    st->entities[idx].state = 3;
+    st->entities[idx].timer = 8;
+    st->pending_sfx |= (1 << 9);
+    if (st->entities[idx].hp > 0) { return false; }
+    st->entities[idx].state = 4;
+    st->foes_dissolved += 1;
+    st->player.lucidity = clamp_i32(st->player.lucidity + 8, 0, 100);
+    if (st->entities[idx].kind != 4) { return false; }
+    awaken(st);
+    return true;
 }
 
 static void fire_player_instrument(EngineState *st, const TrigTable *trig) {
@@ -191,7 +242,7 @@ static void fire_player_instrument(EngineState *st, const TrigTable *trig) {
                 int32_t aim = bam12_atan2(dy, dx);
                 int32_t adiff = (aim - st->player.angle) & 4095;
                 if (adiff > 2048) { adiff = 4096 - adiff; }
-                if (adiff <= cone_tol) {
+                if ((adiff <= cone_tol) && (clear_shot(st, i))) {
                     best_dist = dist;
                     best_idx = i;
                 }
@@ -200,20 +251,7 @@ static void fire_player_instrument(EngineState *st, const TrigTable *trig) {
     }
 
     if (best_idx >= 0) {
-        st->entities[best_idx].hp -= dmg;
-        st->entities[best_idx].state = 3;
-        st->entities[best_idx].timer = 8;
-        st->pending_sfx |= (1 << 9);
-        if (st->entities[best_idx].hp <= 0) {
-            int32_t dead_kind = st->entities[best_idx].kind;
-            st->entities[best_idx].state = 4;
-            st->foes_dissolved += 1;
-            st->player.lucidity = clamp_i32(st->player.lucidity + 8, 0, 100);
-            if (dead_kind == 4) {
-                st->pending_sfx |= (1 << 10);
-                load_campaign_level(st, 4, false);
-            }
-        }
+        (void)hit_foe(st, best_idx, dmg);
     }
 }
 
@@ -256,6 +294,19 @@ static void update_sectors(EngineState *st, const TrigTable *trig) {
                     st->sectors[i].floor_h = st->sectors[i].target_h;
                     st->sectors[i].active = 2;
                     st->sectors[i].timer = 175;
+                }
+            } else if (st->sectors[i].active == 2) {
+                if (st->sectors[i].timer > 0) {
+                    st->sectors[i].timer--;
+                } else if (st->player.sector != i) {
+                    st->sectors[i].active = 3;
+                    st->pending_sfx |= (1 << 6);
+                }
+            } else if (st->sectors[i].active == 3) {
+                st->sectors[i].floor_h -= 3276;
+                if (st->sectors[i].floor_h <= st->sectors[i].base_floor_h) {
+                    st->sectors[i].floor_h = st->sectors[i].base_floor_h;
+                    st->sectors[i].active = 0;
                 }
             }
         } else if (sp == 4) {
@@ -326,21 +377,8 @@ static void update_entities(EngineState *st, const TrigTable *trig) {
                             int32_t fk = st->entities[fi].kind;
                             if ((fk >= 1) && (fk <= 4) && (st->entities[fi].state != 4)) {
                                 if (fx_hypot(nx - st->entities[fi].x, ny - st->entities[fi].y) < 36044) {
-                                    st->entities[fi].hp -= st->entities[i].hp;
-                                    st->entities[fi].state = 3;
-                                    st->entities[fi].timer = 8;
                                     st->entities[i].state = 4;
-                                    st->pending_sfx |= (1 << 9);
-                                    if (st->entities[fi].hp <= 0) {
-                                        int32_t dk = st->entities[fi].kind;
-                                        st->entities[fi].state = 4;
-                                        st->foes_dissolved += 1;
-                                        if (dk == 4) {
-                                            st->pending_sfx |= (1 << 10);
-                                            load_campaign_level(st, 4, false);
-                                            return;
-                                        }
-                                    }
+                                    if (hit_foe(st, fi, st->entities[i].hp)) { return; }
                                     break;
                                 }
                             }
@@ -366,7 +404,7 @@ static void update_entities(EngineState *st, const TrigTable *trig) {
                     int32_t dx = st->player.x - st->entities[i].x;
                     int32_t dy = st->player.y - st->entities[i].y;
                     int32_t dist = fx_hypot(dx, dy);
-                    if (dist < 917504) {
+                    if ((dist < 917504) && clear_shot(st, i)) {
                         int32_t ang = bam12_atan2(dy, dx);
                         st->entities[i].angle = ang;
                         st->entities[i].state = 1;
@@ -418,6 +456,17 @@ static void update_entities(EngineState *st, const TrigTable *trig) {
             }
         }
     }
+
+    /* Retire spent shots after iteration, preserving map entity indices and spawn order. */
+    int32_t keep = 0;
+    for (int32_t i = 0; i < st->entity_count; i++) {
+        Entity e = st->entities[i];
+        if ((e.state != 4) || ((e.kind != 8) && (e.kind != 9))) {
+            if (keep != i) { st->entities[keep] = e; }
+            keep++;
+        }
+    }
+    st->entity_count = keep;
 }
 
 void sim_step(EngineState *st, const TrigTable *trig, InputCmd cmd) {
@@ -425,6 +474,14 @@ void sim_step(EngineState *st, const TrigTable *trig, InputCmd cmd) {
     int32_t cmd_fwd = clamp_i32(cmd.fwd, -128, 128);
     int32_t cmd_strafe = clamp_i32(cmd.strafe, -128, 128);
     st->pending_sfx = 0;
+    if (st->screen_mode == MODE_PAUSED) {
+        if ((cmd.buttons & BTN_PAUSE) != 0U) { st->screen_mode = MODE_PLAYING; }
+        return;
+    }
+    if ((st->screen_mode == MODE_PLAYING) && ((cmd.buttons & BTN_PAUSE) != 0U)) {
+        st->screen_mode = MODE_PAUSED;
+        return;
+    }
     st->tic += 1;
 
     if (st->screen_mode == MODE_TITLE) {
@@ -583,8 +640,7 @@ void sim_step(EngineState *st, const TrigTable *trig, InputCmd cmd) {
             st->automap_on = 0;
             st->pending_sfx |= (1 << 8);
         } else if (st->level_num == 3) {
-            st->pending_sfx |= (1 << 10);
-            load_campaign_level(st, 4, false);
+            awaken(st);
         } else if (st->campaign_complete == 0) {
             st->campaign_complete = 1;
             st->screen_mode = MODE_EPILOGUE;

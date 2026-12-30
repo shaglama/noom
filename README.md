@@ -1,104 +1,95 @@
-# noom v1.1 — *The Quiet Ward: Director's Cut*
+# Noom · The Quiet Ward
 
-A clean-room 2.5D first-person shooter written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick) (`--extra-picky=no-wildx`) and mirrored 1-for-1 in zero-dependency ISO C17, inspired by the 2.5D sector shooters of 1993.
+[![CI](https://github.com/shaglama/noom/actions/workflows/ci.yml/badge.svg)](https://github.com/shaglama/noom/actions/workflows/ci.yml)
 
-`noom` is its own game, the way *SuperTux* is its own game beside *Super Mario Bros.*: you can see the 1993 2.5D lineage, but the convex-portal rasterizer, angular parallax skyboxes, Victorian asylum setting, procedural textures and animated sprites, 3-voice music-box/harpsichord/reed-organ PCM synthesizer, clinical intermission ledgers, and four-act hallucination campaign are 100% original. It uses zero code and zero assets from Doom or any other game.
+**Can [Nitpick](https://github.com/alternative-intelligence-cp/nitpick) run Doom?** Noom takes that question as a challenge to build an original 2.5D shooter from scratch. It runs a four-act campaign, paints every pixel in software, synthesizes its own soundtrack and talks directly to X11. The Nitpick executable is a static Linux x86-64 ELF with no libc or C FFI.
 
-## 1. One Game, Two Languages, Three Compilers, Frame for Frame
+It's 1889. You're checking into St. Jude Sanatorium with a whale-oil lantern and a cane. The clocks are following you. Press **F** for a moment of clarity.
 
-"Can it run Doom?" is how people ask whether a language and toolchain can really handle real-time 3D rendering, low-latency mouse-look input, and synthesized polyphonic sound. `noom` answers that question for Nitpick in its own way—and turns the game into a deterministic multi-compiler benchmark:
+![Two pendulum sentinels flank an apparition in the Gaslit Gallery](docs/frame_0316.png) ![The Silver Cane fires at the Warden beneath the Panopticon sky](docs/frame_0416.png)
 
-1. **`noom-npk` (`npk/`)** — Pure `--extra-picky=no-wildx` Nitpick compiled by `npkc` (verified at commit `3f8b455`, LLVM `20.1.8`, `-O0` and `opt -O2`), linked into a freestanding zero-libc static ELF using direct Linux x86_64 syscalls (`sys(...)`) with zero `wildx` C FFI.
-2. **`noom-c` via `npkcee` (`c/`)** — The exact same engine written in freestanding-friendly ISO C17 (zero floats, zero VLAs, zero `-lX11` or `-lm` external libraries), targeted at [npkcee](https://github.com/shaglama/npkcee) (a C compiler written in Nitpick).
-3. **`noom-c` via `clang` / `gcc` (`c/`)** — Standard C17 reference builds (`clang 20.1.8` and `gcc 12.2`).
+These are native 320×200 frames from the built-in tour. Noom takes inspiration from Doom and uses its own engine, maps, artwork and audio. It doesn't load WADs.
 
-Because every trig lookup, portal projection, skybox column, perspective wall/floor span, dynamic point-light halo, AI sightcheck, sanity transition, and `22,050 Hz` PCM audio sample runs in defined two's-complement `Q16.16` integer arithmetic, replaying the built-in 720-tic Director's Cut demo tour (`--demo`) produces **bit-for-bit identical `320x200` indexed framebuffers, identical 64-bit per-tic `FNV-1a` world/frame/audio hashes, and byte-identical `.ppm` frames and `.wav` audio** across all builds.
+## Build and play
 
-## 2. Campaign & Director's Cut Features: *The Quiet Ward*
+Use Linux x86-64. Interactive play needs a local X11 or XWayland display. Headless runs need no display or audio device.
 
-Set inside **St. Jude's Victorian Conservatory & Sanatorium (Autumn 1889)**, `noom` v1.1 uses its 8-bit paletted 2.5D sector architecture to blur Victorian reality and feverish delusion:
+### Nitpick
 
-- **Interactive 3D Title Screen, Clinical Case Ledgers & Discharge Epilogue:**
-  - **Title Screen (`MODE_TITLE`):** Live rotating 3D camera orbiting the St. Jude Rotunda behind an ornate brass title plaque with selectable starting Ward (`1`–`4`) and instant mouse-look toggle (`M` or `--grab-mouse`).
-  - **Clinical Case Ledgers (`MODE_INTERMISSION`):** Aged vellum physician dossiers between Wards tallying phantoms dispelled, secret niches uncovered, clinical folios read, and Dr. Vane's notes foreshadowing the twist.
-  - **Certificate of Full Discharge (`MODE_EPILOGUE`):** Unfurled in morning sunlight upon stepping through Act IV's unlocked garden archway.
-- **4 Non-Orthogonal 2.5D Acts (Act I..Act IV), Parallax Skyboxes & Secret Niches:**
-  - **Act I (`--level 1`) — *St. Jude Admissions*:** Gaslit octagonal rotunda, parallax Gothic storm-spire lancet window bay with falling rain, wrought-iron ward gates, and a **sliding mahogany Secret Bookcase Niche** hiding *Clinical Case Folio #1*.
-  - **Act II (`--level 2`) — *The Gaslit Gallery*:** Checker-marble grand gallery, rising brass lift platform, sunken storm-lit hydrotherapy basin, and a secret reading-wing alcove hiding *Clinical Case Folio #2*.
-  - **Act III (`--level 3`) — *The Clockwork Panopticon*:** Full fever delusion—ceilings actively breathe via `Bam12` sine phases, open sky vaults swirl with rotating brass clockwork gears and an amber ocular moon, damask walls warp under `CMAP_DELUSION`, and **The Panopticon Warden** guards the central bridge.
-  - **Act IV (`--level 4`) — *The Morning Conservatory*:** Shattering the Panopticon Warden breaks the fever permanently into golden morning sunlight under a sun-lit conservatory skybox—revealing that every "monster" you fought across St. Jude was ordinary furniture in the exact same `(x, y)` coordinates, and your antique cane-gun was an ordinary wooden walking cane all along.
-- **$O(1)$ "Lucid Flashes" & Animated Dual-Form Sprites (`16` Procedural `32x32` Sprites):**
-  - *Porcelain Orderlies (2-frame stride)* $\leftrightarrow$ **Wooden Coat Racks**
-  - *Pendulum Sentinels (2-frame swinging blade)* $\leftrightarrow$ **Ticking Grandfather Clocks**
-  - *Wailing Apparitions (2-frame billowing shroud)* $\leftrightarrow$ **Draped Cheval Mirrors**
-  - *The Panopticon Warden* $\leftrightarrow$ **An Empty Tufted Wingback Chair**
-- **Dynamic Point-Light Halos & 3-Voice Baroque PCM Score:** Firing the *Whale-Oil Lantern* or *Silver Cane* casts a warm inverse-distance light halo across nearby stone walls and sprites, accompanied by a 3-voice `22,050 Hz` stereo score (music-box celesta + plucked harpsichord triad arpeggios + reed-organ bass + 1 Hz pendulum tick + rain/thunder, resolving to C major in Act IV).
-
-## 3. Zero-Dependency Linux X11 + `MIT-SHM` + `WarpPointer` Mouse-Look & Audio Pipe
-
-Both `noom-npk` and `noom-c` speak the **raw X11 wire protocol** directly over `/tmp/.X11-unix/X<display>` (parsing `~/.Xauthority` `MIT-MAGIC-COOKIE-1`, negotiating `MIT-SHM` shared-memory blitting with automatic chunked `PutImage` fallback, handling `MotionNotify` + `WarpPointer` mouse-look capture with a 1x1 transparent X11 cursor, and handling `WM_DELETE_WINDOW` cleanly) with **zero external library dependencies** (no `libX11`, no `SDL2`, no `ALSA` headers, no `-lm`).
-
-### Quickstart: Build & Run All 7 Lockstep CI Gates
-
-```bash
-bash scripts/ci_lockstep.sh
-```
-
-### Play Live in an X11 / XWayland Window (with Mouse-Look & Live PCM Audio Pipe)
+Install [npkc and its runtime](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md), LLVM 20.1.8 (`opt`, `llc`, `ld.lld`) and Clang. The builder looks for `npkrt.o` beside `npkc` or under the same installation's `lib/nitpick`. Set `NPKRT_O` to override it. With the tools on your path, run these commands from the repository root.
 
 ```bash
 bash scripts/build.sh
-
-# Launch live 960x600 (3x) window with raw X11 mouse-look capture on DISPLAY=:0
-./build/noom-npk --scale 3 --grab-mouse
-
-# Stream live 22,050 Hz s16le stereo PCM audio to aplay / pw-play via FIFO:
-mkfifo /tmp/noom.pcm
-aplay -q -f S16_LE -r 22050 -c 2 /tmp/noom.pcm &
-./build/noom-npk --scale 3 --grab-mouse --audio-fifo /tmp/noom.pcm
+./scripts/play.sh --scale 3 --grab-mouse
 ```
 
-### Controls (Live X11 Window)
+To watch the whole story in about 21 seconds, run `./scripts/play.sh --demo --scale 3`. For a benchmark without a window, run `./build/noom-npk --headless --demo --bench`.
 
-| Input | Action |
-| :--- | :--- |
-| `Mouse Move` | Smooth horizontal `Bam12` mouse-look turning |
-| `Left Click` / `Space` / `Ctrl` | Fire active period instrument (or Admit / Advance on Title & Ledgers) |
-| `Right Click` / `E` | Open iron ward gate, slide secret bookcase niche, or trigger lift |
-| `Middle Click` / `F` | Trigger brief Lucid Glimpse (reveals furniture in place) |
-| `Mouse Wheel` / `1`–`4` | Cycle or select Mirror Shard / Whale-Oil Lantern / Tuning Fork / Silver Cane |
-| `M` | Toggle X11 `WarpPointer` window-center capture & hidden blank cursor |
-| `Enter` | Admit patient on Title Screen / advance Clinical Case Ledger |
-| `W` / `A` / `S` / `D` or Arrows | Move forward / backward & strafe left / right (`Q` / `R` also turn) |
-| `Shift` | Sprint |
-| `Tab` | Toggle Gothic Blueprint 2D Automap (highlights Secret Niches in violet/gold) |
-| `Esc` | Close window and exit cleanly |
+The launcher streams stereo PCM to `aplay` or `paplay` when available. Running the binary directly is silent unless you pass `--audio-fifo`. The engine always synthesizes audio, including during headless tests.
 
-### Headless Deterministic Benchmark & Frame / Video / WAV Export
+### C17 quick start
+
+To play with just a C compiler and Linux development headers, build the matching C implementation.
 
 ```bash
-# Run the 720-tic Director's Cut deterministic benchmark and print lockstep digest + FPS:
-./build/noom-npk --headless --demo --bench
-./build/noom-c-clang --headless --demo --bench
-./build/noom-c-gcc --headless --demo --bench
-
-# Export 8 keyframe .ppm screenshots (or every K-th frame via --dump-ppm-every) and full .wav soundtrack:
-./build/noom-npk --headless --demo --dump-ppm-dir /tmp/noom_frames --dump-wav /tmp/noom_demo.wav
+mkdir -p build
+cc -std=c17 -O2 -Ic/include c/src/*.c -o build/noom-c
+NOOM_BIN=./build/noom-c ./scripts/play.sh --scale 3
 ```
 
-## 4. Repository Layout
+### First steps
 
-- `npk/` — Pure `--extra-picky=no-wildx` Nitpick implementation (`fixed_math`, `world_types`, `assets_proc`, `world_maps`, `sim_game`, `render_25d`, `audio_synth`, `demo_lump`, `x11_linux`, `main`).
-- `c/` — Twin zero-dependency ISO C17 implementation (`include/noom.h`, `src/*.c`) ready for `npkcee`, `clang`, and `gcc`.
-- `research/` — Technical design notes on `Q16.16` lockstep & `npkcee` C17 subset rules, the 2.5D convex-portal software rasterizer & $O(1)$ Lucid Flash tables, and the zero-dependency Linux X11/`MIT-SHM`/`WarpPointer`/PCM wire layer.
-- `roadmap/` — Four-act campaign architecture and 3-way (`npkc` vs `npkcee` vs `clang`/`gcc`) differential benchmark protocol.
-- `tests/` — Pure-Nitpick unit & `NIKOS` soundness test (`test_noom_core.npk`) and live UNIX-socket X11/`MIT-SHM`/`WarpPointer` wire-protocol integration server (`test_x11_mock_server.py`).
-- `scripts/` — Repository hygiene & C17-subset verifier (`check_noom_repo.py`), builder (`build.sh`), and 7-gate lockstep CI (`ci_lockstep.sh`).
+Press **Enter** or click to start. Turn right toward the library and collect the brass key. Return to the rotunda, face the iron gate and press **E**. Check the map for violet niches. Each of the first two wards hides a clinical folio.
 
-## 5. Status
+| Input | Action |
+| --- | --- |
+| W / S or ↑ / ↓ | Move forward / backward |
+| A / D | Strafe left / right |
+| Mouse, Q / R or ← / → | Turn |
+| Shift | Sprint |
+| Left click, Space or left Ctrl | Fire or advance from the title or ledger |
+| Right click or E | Use a gate, bookcase or lift |
+| Middle click or F | Spend 10 lucidity for a glimpse of reality. Requires 15 or more |
+| 1–4 or wheel | Select a starting ward on the title, or an instrument in play |
+| M | Toggle mouse capture. Losing focus releases it |
+| Tab | Toggle the map. Gold marks the key, red a closed gate and green the exit |
+| P | Pause, see controls and the current objective, or resume |
+| Enter | Start, advance a ledger or return to the title after discharge |
+| Esc | Quit |
 
-Experimental. Like Nitpick itself, noom is an experimental, personal project, and it comes with no promises: Nitpick is a work in progress, not for production use, and will be unstable for a while.
+The mirror shard costs no oil. The lantern launches a flare for 3 oil, the tuning fork costs 5, and the silver cane costs 6. You'll switch to the shard if you run dry. Vitals bottom out at 1 in this demo. Low lucidity changes how the ward looks and sounds.
 
-## 6. License
+## Run and record
 
-Licensed under the **Apache License, Version 2.0** (see `LICENSE` and `NOTICE`).
+```bash
+# Start directly in the gallery. Use --skip-title for the first ward.
+./scripts/play.sh --level 2 --scale 3
+
+# Export eight keyframes, the last frame, stereo sound and a per-tic trace.
+mkdir -p build/tour
+./build/noom-npk --headless --demo --bench \\
+  --dump-ppm-dir build/tour --dump-ppm build/tour/final.ppm \\
+  --dump-wav build/tour/ward.wav --trace-hashes build/tour/trace.tsv
+```
+
+- `--scale 1` through `--scale 4` set the window size. The default is 640×400.
+- `--demo` supplies every input, beginning at the title in Ward I. It takes precedence over `--level` and `--skip-title`. The tour contains spoilers.
+- `--headless` alone stays on the title. Both headless and demo runs default to 720 tics. Use `--tics N` for a positive run length. Live play otherwise runs until you quit.
+- `--dump-ppm-every K` adds every Kth frame starting at zero to `--dump-ppm-dir`. Create the directory first. WAV and trace recording can use substantial memory on long runs.
+- `--bench` removes live pacing and prints a digest and throughput. Omit file exports when comparing performance. See `--help` for the full option list.
+
+If the window is blank, try `NOOM_DISABLE_SHM=1 ./scripts/play.sh` to force ordinary X11 image transfers. If sound is missing, check the player and default audio device or use `--dump-wav` to listen offline. [Display and audio details](research/03-ZERO-DEP-LINUX-X11-WIRE-AND-PCM-PIPE.md) cover the wire protocol and custom players.
+
+## The compiler challenge
+
+The [Nitpick engine](npk/src) and [C17 engine](c/src) run the same fixed-point simulation at 35 tics per second. CI builds Nitpick at two optimization levels and C with Clang, GCC and [npkcee](https://github.com/shaglama/npkcee), a C compiler written in Nitpick. The five builds must agree on every state, frame and audio digest, on the exported images and on every byte of the WAV.
+
+The current 720-tic tour ends with `final_act=4 awakened=1 complete=1 secrets=1 journals=1 digest=5135e68678f9937c`. The second secret is available during interactive play.
+
+Run `bash scripts/ci_lockstep.sh` for the full local suite. It writes binaries and replay files under `build/`. See the [verification guide](roadmap/02-THREE-WAY-BENCHMARK-PROTOCOL.md) for pinned tools, optional compilers, sanitizer tests and the local NIKOS check.
+
+- [Campaign guide and engine layout](roadmap/01-ARCHITECTURE-AND-CAMPAIGN-ROADMAP.md) · includes spoilers
+- [Integer math and deterministic hashes](research/01-FIXED-POINT-Q16-LOCKSTEP-AND-NPKCEE-SUBSET.md)
+- [Portal rendering and lucid flashes](research/02-25D-PORTAL-SECTOR-RENDERER-AND-LUCID-FLASH.md)
+
+Noom and Nitpick are experimental projects. Noom is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.

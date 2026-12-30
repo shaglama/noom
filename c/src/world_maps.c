@@ -234,7 +234,7 @@ void load_campaign_level(EngineState *st, int32_t level_num, bool fresh_run) {
         (void)push_sector_ring(st, v, r0, 8, 0,     229376, 229376, 4,  6,  0,  2, 24, 0, 0);
         (void)push_sector_ring(st, v, r1, 4, 16384, 262144, 262144, 2, 99,  9,  2, 28, 3, 0);
         (void)push_sector_ring(st, v, r2, 4, 16384, 196608, 196608, 4,  6, 10,  0, 22, 0, 0);
-        (void)push_sector_ring(st, v, r3, 4, 0,      16384, 212992, 5,  7,  7,  7, 18, 1, 1);
+        (void)push_sector_ring(st, v, r3, 4, 0,          0, 212992, 5,  7,  7,  7, 18, 1, 1);
         (void)push_sector_ring(st, v, r4, 6, 0,     229376, 229376, 5,  6,  1,  0, 21, 0, 0);
         (void)push_sector_ring(st, v, r5, 4, 24576, 212992, 212992, 5,  6,  2,  2, 26, 5, 0);
         (void)push_sector_ring(st, v, r6, 4, 16384,  16384, 196608, 4,  6, 10, 10, 27, 6, 0);

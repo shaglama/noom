@@ -50,6 +50,7 @@ pub struct:X11Client = {
     bool:has_last_mouse;
     int32:last_mouse_x;
     bool:ignore_warp_event;
+    bool:prev_pause;
     bool:prev_tab;
     bool:prev_lucid;
     bool:prev_use;
@@ -335,20 +336,36 @@ func:parse_display_number = string(string:disp) never fails {
 func:handle_x11_event = NIL(X11Client->:xc, wild int8->:ev) never fails {
     uint8:etype = (ev[0i64] =>! uint8) & 127u8;
     uint8:detail = ev[1i64] =>! uint8;
+    if (etype == 10u8) {
+        // FocusOut can swallow releases when the player changes windows.
+        int64:i = 0i64;
+        while (i < xc.keys.count) decreases (xc.keys.count - i) {
+            xc.keys[i] = 0u8;
+            i = i + 1i64;
+        }
+        xc.mouse_btns = 0u8;
+        xc.mouse_dx_accum = 0i32;
+        xc.wheel_delta = 0i32;
+        xc.has_last_mouse = false;
+        if (xc.mouse_grabbed) { drop x11_set_mouse_grab(xc, false); }
+        pass NIL;
+    }
+    // Keep a tap until the next poll even if both events arrived during one frame.
+    // Key bits 0/1 are held/pressed, mouse bits 0..2/3..5 play the same roles.
     if (etype == 2u8) {
-        xc.keys[detail => int64] = 1u8;
-        if ((detail == 9u8) || ((detail == 24u8) && (xc.keys[50i64] != 0u8))) {
+        xc.keys[detail => int64] = 3u8;
+        if (detail == 9u8) {
             xc.should_quit = true;
         }
     } else {
     if (etype == 3u8) {
-        xc.keys[detail => int64] = 0u8;
+        xc.keys[detail => int64] = xc.keys[detail => int64] & 2u8;
     } else {
     if (etype == 4u8) {
         // ButtonPress (1=LMB, 2=MMB, 3=RMB, 4=WheelUp, 5=WheelDown)
-        if (detail == 1u8) { xc.mouse_btns = xc.mouse_btns | 1u8; }
-        if (detail == 2u8) { xc.mouse_btns = xc.mouse_btns | 2u8; }
-        if (detail == 3u8) { xc.mouse_btns = xc.mouse_btns | 4u8; }
+        if (detail == 1u8) { xc.mouse_btns = xc.mouse_btns | 9u8; }
+        if (detail == 2u8) { xc.mouse_btns = xc.mouse_btns | 18u8; }
+        if (detail == 3u8) { xc.mouse_btns = xc.mouse_btns | 36u8; }
         if (detail == 4u8) { xc.wheel_delta = xc.wheel_delta + 1i32; }
         if (detail == 5u8) { xc.wheel_delta = xc.wheel_delta - 1i32; }
     } else {
@@ -367,9 +384,10 @@ func:handle_x11_event = NIL(X11Client->:xc, wild int8->:ev) never fails {
         if (xc.mouse_grabbed) {
             if (xc.ignore_warp_event && (ex == cx) && (ey == cy)) {
                 xc.ignore_warp_event = false;
-            } else {
-                xc.mouse_dx_accum = xc.mouse_dx_accum + (ex - cx);
                 xc.last_mouse_x = cx;
+            } else {
+                xc.mouse_dx_accum = xc.mouse_dx_accum + (ex - xc.last_mouse_x);
+                xc.last_mouse_x = ex;
                 xc.has_last_mouse = true;
             }
         } else {
@@ -477,7 +495,7 @@ pub func:x11_connect_window = X11Client(int32:req_scale, string:title, bool:grab
         has_last_mouse: false,
         last_mouse_x: ww / 2i32,
         ignore_warp_event: false,
-        prev_tab: false,
+        prev_pause: false, prev_tab: false,
         prev_lucid: false,
         prev_use: false,
         prev_start: false,
@@ -618,8 +636,8 @@ pub func:x11_connect_window = X11Client(int32:req_scale, string:title, bool:grab
     drop put_u32_le(cw, 24i64, root_vis);
     drop put_u32_le(cw, 28i64, 2050u32); // CWBackPixel | CWEventMask
     drop put_u32_le(cw, 32i64, black_px);
-    // KeyPress | KeyRelease | ButtonPress | ButtonRelease | PointerMotion | Exposure | StructureNotify (0x2804F)
-    drop put_u32_le(cw, 36i64, 163919u32);
+    // KeyPress | KeyRelease | ButtonPress | ButtonRelease | PointerMotion | Exposure | StructureNotify | FocusChange (0x22804F)
+    drop put_u32_le(cw, 36i64, 2261071u32);
 
     cw[40i64] = 55i8; // CreateGC
     drop put_u16_le(cw, 42i64, 4i32);
@@ -833,7 +851,7 @@ pub func:x11_poll_cmd = InputCmd(X11Client->:xc, int32:cur_weapon) never fails {
     if (now_m && (!xc.prev_mgrab) && xc.connected && (!xc.should_quit)) {
         drop x11_set_mouse_grab(xc, !xc.mouse_grabbed);
     }
-    xc.prev_mgrab = now_m;
+    xc.prev_mgrab = (xc.keys[58i64] & 1u8) != 0u8;
 
     int32:fwd = 0i32;
     int32:strf = 0i32;
@@ -859,29 +877,33 @@ pub func:x11_poll_cmd = InputCmd(X11Client->:xc, int32:cur_weapon) never fails {
     }
 
     if ((xc.keys[50i64] != 0u8) || (xc.keys[62i64] != 0u8)) { btns = btns | 16u32; }
-    if ((xc.keys[65i64] != 0u8) || (xc.keys[37i64] != 0u8) || ((xc.mouse_btns & 1u8) != 0u8)) {
+    if ((xc.keys[65i64] != 0u8) || (xc.keys[37i64] != 0u8) || ((xc.mouse_btns & 9u8) != 0u8)) {
         btns = btns | 1u32;
     }
 
     bool:now_start = (xc.keys[36i64] != 0u8) || (xc.keys[104i64] != 0u8); // Enter / KP_Enter
     if (now_start && (!xc.prev_start)) { btns = btns | 32u32; }
-    xc.prev_start = now_start;
+    xc.prev_start = ((xc.keys[36i64] | xc.keys[104i64]) & 1u8) != 0u8;
 
     bool:now_use = (xc.keys[26i64] != 0u8);
-    bool:now_rmb = ((xc.mouse_btns & 4u8) != 0u8);
+    bool:now_rmb = ((xc.mouse_btns & 36u8) != 0u8);
     if ((now_use && (!xc.prev_use)) || (now_rmb && (!xc.prev_rmb))) { btns = btns | 2u32; }
-    xc.prev_use = now_use;
-    xc.prev_rmb = now_rmb;
+    xc.prev_use = (xc.keys[26i64] & 1u8) != 0u8;
+    xc.prev_rmb = (xc.mouse_btns & 4u8) != 0u8;
 
     bool:now_luc = (xc.keys[41i64] != 0u8);
-    bool:now_mmb = ((xc.mouse_btns & 2u8) != 0u8);
+    bool:now_mmb = ((xc.mouse_btns & 18u8) != 0u8);
     if ((now_luc && (!xc.prev_lucid)) || (now_mmb && (!xc.prev_mmb))) { btns = btns | 4u32; }
-    xc.prev_lucid = now_luc;
-    xc.prev_mmb = now_mmb;
+    xc.prev_lucid = (xc.keys[41i64] & 1u8) != 0u8;
+    xc.prev_mmb = (xc.mouse_btns & 2u8) != 0u8;
+
+    bool:now_pause = (xc.keys[33i64] != 0u8);
+    if (now_pause && (!xc.prev_pause)) { btns = btns | (raw BTN_PAUSE()); }
+    xc.prev_pause = (xc.keys[33i64] & 1u8) != 0u8;
 
     bool:now_tab = (xc.keys[23i64] != 0u8);
     if (now_tab && (!xc.prev_tab)) { btns = btns | 8u32; }
-    xc.prev_tab = now_tab;
+    xc.prev_tab = (xc.keys[23i64] & 1u8) != 0u8;
 
     if (xc.wheel_delta != 0i32) {
         wreq = (cur_weapon + xc.wheel_delta) & 3i32;
@@ -891,6 +913,12 @@ pub func:x11_poll_cmd = InputCmd(X11Client->:xc, int32:cur_weapon) never fails {
     if (xc.keys[11i64] != 0u8) { wreq = 1i32; }
     if (xc.keys[12i64] != 0u8) { wreq = 2i32; }
     if (xc.keys[13i64] != 0u8) { wreq = 3i32; }
+    xc.mouse_btns = xc.mouse_btns & 7u8;
+    int64:k = 0i64;
+    while (k < xc.keys.count) decreases (xc.keys.count - k) {
+        xc.keys[k] = xc.keys[k] & 1u8;
+        k = k + 1i64;
+    }
 
     pass InputCmd{ fwd: fwd, strafe: strf, turn: turn, buttons: btns, weapon_req: wreq };
 };
@@ -1273,7 +1301,7 @@ pub func:x11_empty_client = X11Client(int32:scale) never fails {
         root_depth: 24u8, shm_opcode: 0u8, max_req_words: 16384i32, atom_wm_delete: 0u32,
         keys: raw list_init::<uint8>(1i64), mouse_btns: 0u8, mouse_dx_accum: 0i32,
         wheel_delta: 0i32, has_last_mouse: false, last_mouse_x: 160i32 * sc,
-        ignore_warp_event: false, prev_tab: false, prev_lucid: false, prev_use: false,
+        ignore_warp_event: false, prev_pause: false, prev_tab: false, prev_lucid: false, prev_use: false,
         prev_start: false, prev_mgrab: false, prev_rmb: false, prev_mmb: false
     };
 };

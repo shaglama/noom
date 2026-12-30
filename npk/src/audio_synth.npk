@@ -76,6 +76,14 @@ func:spawn_sfx_voice = NIL(AudioState->:au, int32:sfx_id) never fails {
 // Synthesizes 630 stereo int16 samples (1,260 int16 elements = 2,520 bytes) for 1 gameplay tic.
 pub func:audio_mix_tic = NIL(AudioState->:au, EngineState->:st, List<int16>->:pcm_out) never fails {
     drop list_clear(pcm_out);
+    if (st.screen_mode == (raw MODE_PAUSED())) {
+        int32:i = 0i32;
+        while (i < 1260i32) decreases (1260i32 - i) {
+            drop list_push(pcm_out, 0i16);
+            i = i + 1i32;
+        }
+        pass NIL;
+    }
 
     int32:mask = (<-st).pending_sfx;
     int32:sid = 1i32;

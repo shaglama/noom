@@ -105,7 +105,14 @@ int main(int argc, char **argv) {
         if (demo_mode || headless) { max_tics = DEMO_TOTAL_TICS; }
         else                       { max_tics = 0; }
     }
-    if (explicit_level && !demo_mode) {
+    if ((max_tics == 0) && (headless || demo_mode)) {
+        fprintf(stderr, "error: --tics must be positive in headless or demo mode\n");
+        return 2;
+    }
+    if (demo_mode) {
+        start_level = 1;
+        skip_title = false;
+    } else if (explicit_level) {
         skip_title = true;
     }
 
@@ -146,6 +153,12 @@ int main(int argc, char **argv) {
     size_t wav_len = 0U;
     int16_t *wav_pcm = (wav_cap > 0U) ? (int16_t *)malloc(wav_cap * sizeof(int16_t)) : NULL;
 
+    if (wav_cap && !wav_pcm) {
+        fprintf(stderr, "error: cannot allocate WAV recording buffer\n");
+        if (!headless) { x11_close_window(&x11); }
+        free(trig); free(assets); free(st); free(rb); free(au);
+        return 3;
+    }
     FILE *trace_fp = NULL;
     if (trace_out[0] != '\0') {
         trace_fp = fopen(trace_out, "wb");
@@ -169,7 +182,8 @@ int main(int argc, char **argv) {
         InputCmd cmd = { 0, 0, 0, 0U, -1 };
 
         if (!headless) {
-            InputCmd live_cmd = x11_poll_cmd(&x11, st->player.weapon);
+            int32_t selection = st->screen_mode == MODE_TITLE ? st->level_num - 1 : st->player.weapon;
+            InputCmd live_cmd = x11_poll_cmd(&x11, selection);
             if (x11.should_quit) { break; }
             cmd = live_cmd;
         }
@@ -186,12 +200,19 @@ int main(int argc, char **argv) {
             if ((wav_len + 1260U) > wav_cap) {
                 size_t new_cap = (wav_cap == 0U) ? 80640U : (wav_cap * 2U);
                 int16_t *grown = (int16_t *)realloc(wav_pcm, new_cap * sizeof(int16_t));
-                if (grown) { wav_pcm = grown; wav_cap = new_cap; }
+                if (!grown) {
+                    fprintf(stderr, "error: cannot extend WAV recording buffer\n");
+                    if (trace_fp) { fclose(trace_fp); }
+                    audio_pipe_close(&apipe);
+                    if (!headless) { x11_close_window(&x11); }
+                    free(wav_pcm); free(trig); free(assets); free(st); free(rb); free(au);
+                    return 3;
+                }
+                wav_pcm = grown;
+                wav_cap = new_cap;
             }
-            if (wav_pcm && ((wav_len + 1260U) <= wav_cap)) {
-                memcpy(wav_pcm + wav_len, tic_pcm, 1260U * sizeof(int16_t));
-                wav_len += 1260U;
-            }
+            memcpy(wav_pcm + wav_len, tic_pcm, sizeof(tic_pcm));
+            wav_len += 1260U;
         }
 
         if ((trace_fp != NULL) || bench_mode) {
@@ -217,8 +238,8 @@ int main(int argc, char **argv) {
         bool want_ppm = is_keyframe_tic(t) || ((ppm_every > 0) && ((t % ppm_every) == 0));
         if ((ppm_dir[0] != '\0') && want_ppm) {
             char pfile[1024];
-            snprintf(pfile, sizeof(pfile), "%s/frame_%04d.ppm", ppm_dir, (int)clamp_i32(t, 0, 9999));
-            if (!write_ppm_frame(pfile, rb->fb_idx, assets->pal_rgb)) {
+            int len = snprintf(pfile, sizeof(pfile), "%s/frame_%04d.ppm", ppm_dir, (int)t);
+            if (len < 0 || (size_t)len >= sizeof(pfile) || !write_ppm_frame(pfile, rb->fb_idx, assets->pal_rgb)) {
                 fprintf(stderr, "error: failed to write %s\n", pfile);
                 if (trace_fp) { fclose(trace_fp); }
                 audio_pipe_close(&apipe);
@@ -245,10 +266,19 @@ int main(int argc, char **argv) {
     int64_t elapsed_us = monotonic_usec() - t0_us;
     if (elapsed_us < 1LL) { elapsed_us = 1LL; }
 
-    if (trace_fp) { fclose(trace_fp); }
+    bool trace_ok = true;
+    if (trace_fp) {
+        trace_ok = !ferror(trace_fp);
+        if (fclose(trace_fp) != 0) { trace_ok = false; }
+    }
     audio_pipe_close(&apipe);
     if (!headless) { x11_close_window(&x11); }
 
+    if (!trace_ok) {
+        fprintf(stderr, "error: failed to write %s\n", trace_out);
+        free(wav_pcm); free(trig); free(assets); free(st); free(rb); free(au);
+        return 3;
+    }
     if (ppm_single[0] != '\0') {
         if (!write_ppm_frame(ppm_single, rb->fb_idx, assets->pal_rgb)) {
             fprintf(stderr, "error: failed to write %s\n", ppm_single);

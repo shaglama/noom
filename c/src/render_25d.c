@@ -154,43 +154,35 @@ static void draw_tex_column(
     }
 }
 
+/* Distance and lighting are constant along a horizontal row of a sector.
+ * Index by distance from the horizon so the same table works on either side. */
+static void prepare_plane(PlaneRow rows[81], int32_t dz, int32_t light, int32_t flash, int32_t cmap_id) {
+    int64_t height = (int64_t)max_i32(1024, abs_i32(dz)) * 160;
+    for (int32_t y = 0; y <= 80; y++) {
+        int32_t dist = clamp_i64_to_i32(height / (y == 0 ? 1 : y));
+        rows[y].dist = dist;
+        rows[y].cmap = (cmap_id * 8192) + (shade_for_depth(light, dist, 0, flash) * 256);
+    }
+}
+
 static void draw_flat_column(
-    uint8_t fb[64000],
-    const AssetBank *ab,
-    int32_t cmap_id,
-    int32_t x,
-    int32_t y0,
-    int32_t y1,
-    int32_t plane_dz_q16,
-    int32_t cam_x,
-    int32_t cam_y,
-    int32_t cos_a,
-    int32_t sin_a,
-    int32_t tex_id,
-    int32_t sec_light,
-    int32_t muzzle_light
+    uint8_t fb[64000], const AssetBank *ab, const PlaneRow rows[81],
+    int32_t x, int32_t y0, int32_t y1, int32_t cam_x, int32_t cam_y,
+    int32_t cos_a, int32_t sin_a, int32_t tex_id
 ) {
-    if (y0 > y1) { return; }
-    int32_t abs_dz = abs_i32(plane_dz_q16);
-    if (abs_dz < 1024) { abs_dz = 1024; }
     int32_t dx_scr = x - 160;
     int32_t ray_wx = cos_a + (((-sin_a) * dx_scr) / 160);
     int32_t ray_wy = sin_a + ((cos_a * dx_scr) / 160);
     int32_t tbase = (tex_id & 15) * 4096;
-    int32_t cm_mode_off = (cmap_id & 3) * 8192;
-
+    int64_t ox = (int64_t)cam_x * 65536;
+    int64_t oy = (int64_t)cam_y * 65536;
     for (int32_t y = y0; y <= y1; y++) {
-        int32_t dy_scr = abs_i32(y - 80);
-        if (dy_scr < 1) { dy_scr = 1; }
-        int32_t dist_q16 = clamp_i64_to_i32(((int64_t)abs_dz * 160LL) / (int64_t)dy_scr);
-        int32_t wx = cam_x + fx_mul(dist_q16, ray_wx);
-        int32_t wy = cam_y + fx_mul(dist_q16, ray_wy);
-        int32_t tu = ((int32_t)asr64((int64_t)wx, 11)) & 63;
-        int32_t tv = ((int32_t)asr64((int64_t)wy, 11)) & 63;
+        PlaneRow row = rows[y < 80 ? 80 - y : y - 80];
+        /* World bits 11..16 select a texel. Keep the product at Q32 until indexing. */
+        int32_t tu = (int32_t)(((uint64_t)(ox + (int64_t)row.dist * ray_wx) >> 27U) & 63U);
+        int32_t tv = (int32_t)(((uint64_t)(oy + (int64_t)row.dist * ray_wy) >> 27U) & 63U);
         uint8_t raw_px = ab->textures[tbase + (tv * 64) + tu];
-        int32_t sh = shade_for_depth(sec_light, dist_q16, 0, muzzle_light);
-        uint8_t lit = ab->cmaps[cm_mode_off + (sh * 256) + (int32_t)raw_px];
-        fb[(y * 320) + x] = lit;
+        fb[(y * 320) + x] = ab->cmaps[row.cmap + (int32_t)raw_px];
     }
 }
 
@@ -280,59 +272,134 @@ static void draw_brass_frame(uint8_t fb[64000], int32_t x0, int32_t y0, int32_t 
     fill_rect(fb, x0 + w - 4, y0 + h - 4, 2, 2, 126U);
 }
 
+/* Stepped highlights across curved brass bands. */
+static void brass_band(uint8_t fb[64000], int32_t x, int32_t y, int32_t radius) {
+    fill_rect(fb, x - radius, y, radius * 2, 5, 2U);
+    fill_rect(fb, x - radius + 1, y + 1, radius * 2 - 2, 3, 102U);
+    fill_rect(fb, x - radius + 2, y + 1, radius + 2, 2, 114U);
+    fill_rect(fb, x - radius / 2, y + 1, radius / 2, 1, 127U);
+    fill_rect(fb, x + radius - 4, y + 1, 2, 2, 110U);
+}
+
+static void draw_lantern(uint8_t fb[64000], int32_t x, int32_t y, int32_t tic, int32_t kick) {
+    /* Bail, vented cap and shaded glass. */
+    fill_rect(fb, x - 6, y - 10, 12, 2, 108U);
+    fill_rect(fb, x - 7, y - 9, 2, 10, 118U);
+    fill_rect(fb, x + 5, y - 9, 2, 10, 100U);
+    fill_rect(fb, x - 10, y - 4, 20, 7, 103U);
+    for (int32_t i = 0; i < 4; i++) {
+        fill_rect(fb, x - 8 + i * 4, y - 3, 2, 4, 3U);
+    }
+    fill_rect(fb, x - 15, y + 3, 30, 31, 2U);
+    fill_rect(fb, x - 13, y + 3, 26, 31, 169U);
+    fill_rect(fb, x - 10, y + 4, 20, 29, 46U);
+    fill_rect(fb, x - 8, y + 9, 16, 22, 58U);
+    fill_rect(fb, x - 12, y + 7, 1, 18, 187U);
+    fill_rect(fb, x + 11, y + 16, 1, 12, 180U);
+    /* A swaying flame with a white core and a hot flash on firing. */
+    int32_t sway = ((tic / 3) & 3) - 2;
+    int32_t height = 17 + ((tic / 2) & 3) + kick / 2;
+    for (int32_t r = 0; r < height; r++) {
+        int32_t width = min_i32(4 + r, 1 + (height - r) / 2);
+        int32_t cx = x + (sway * r) / 10;
+        fill_rect(fb, cx - width, y + 28 - r, width * 2, 1, 121U);
+        if (r < 10 + kick) {
+            fill_rect(fb, cx - width / 2, y + 28 - r, width, 1, 159U);
+        }
+    }
+    fill_rect(fb, x - 5, y + 29, 10, 4, 99U);
+    fill_rect(fb, x - 15, y + 4, 2, 30, 114U);
+    fill_rect(fb, x + 13, y + 4, 2, 30, 103U);
+    brass_band(fb, x, y, 18);
+    brass_band(fb, x, y + 32, 18);
+    fill_rect(fb, x - 14, y + 37, 28, 9, 101U);
+    fill_rect(fb, x - 12, y + 37, 12, 9, 110U);
+    fill_rect(fb, x - 8, y + 38, 3, 6, 120U);
+    brass_band(fb, x, y + 44, 16);
+}
+
 static void draw_viewmodel(uint8_t fb[64000], const EngineState *st, const TrigTable *trig) {
     int32_t bob_x = fx_mul(trig_cos(trig, st->player.bob_phase), 393216) / 65536;
     int32_t bob_y = abs_i32(fx_mul(trig_sin(trig, st->player.bob_phase), 262144) / 65536);
-    int32_t rec_y = st->player.wpn_frame * 2;
-    int32_t bx = 160 + bob_x;
-    int32_t by = 160 + bob_y - (rec_y / 2);
+    int32_t kick = st->player.wpn_frame;
+    int32_t x = 193 + bob_x;
+    int32_t y = 96 + bob_y + kick;
     int32_t w = st->player.weapon;
 
     if (w == 0) {
-        int32_t sx = bx + 26 - (st->player.wpn_frame * 3);
-        int32_t sy = by - 54 + rec_y;
-        for (int32_t r = 0; r < 48; r++) {
-            int32_t half = (r > 34) ? 5 : ((r / 4) + 1);
-            uint8_t c = (r > 34) ? 72U : (((r & 3) == 0) ? 156U : 186U);
-            fill_rect(fb, sx - half + (r / 5), sy + r, half * 2, 1, c);
-        }
-    } else if (w == 1) {
-        int32_t lx = bx + 34;
-        int32_t ly = by - 56 + (rec_y / 2);
-        fill_rect(fb, lx - 10, ly, 20, 5, 110U);
-        fill_rect(fb, lx - 12, ly + 5, 24, 26, 174U);
-        uint8_t flame_c = (st->player.wpn_frame > 4) ? 158U : 125U;
-        fill_rect(fb, lx - 6, ly + 10, 12, 16, flame_c);
-        fill_rect(fb, lx - 13, ly + 5, 2, 26, 104U);
-        fill_rect(fb, lx + 11, ly + 5, 2, 26, 104U);
-        fill_rect(fb, lx - 14, ly + 31, 28, 18, 108U);
-    } else if (w == 2) {
-        int32_t fx0 = bx + 18;
-        int32_t fy0 = by - 58 + (rec_y / 2);
-        int32_t vib = (st->player.wpn_frame > 0) ? (((st->tic & 1) * 2) - 1) : 0;
-        fill_rect(fb, fx0 - 10 + vib, fy0, 4, 30, 118U);
-        fill_rect(fb, fx0 + 6 - vib, fy0, 4, 30, 118U);
-        fill_rect(fb, fx0 - 10, fy0 + 28, 20, 5, 112U);
-        fill_rect(fb, fx0 - 3, fy0 + 33, 6, 24, 46U);
-        if (st->player.wpn_frame > 3) {
-            fill_rect(fb, fx0 - 16, fy0 + 6, 32, 2, 250U);
-        }
-    } else {
-        int32_t cx0 = bx + 10;
-        int32_t cy0 = by - 50 + rec_y;
-        if (st->awakened != 0) {
-            fill_rect(fb, cx0 - 8, cy0, 14, 5, 48U);
-            fill_rect(fb, cx0 - 10, cy0 + 4, 5, 10, 44U);
-            fill_rect(fb, cx0 + 2, cy0 + 4, 6, 48, 50U);
-        } else {
-            if (st->player.wpn_frame > 6) {
-                fill_rect(fb, cx0 - 8, cy0 - 10, 18, 12, 126U);
+        x = x - kick * 4;
+        y = y - kick * 2;
+        for (int32_t r = 0; r < 45; r++) {
+            int32_t half = 1 + min_i32(r / 3, (55 - r) / 2);
+            int32_t cx = x - 11 + r / 4;
+            fill_rect(fb, cx - half, y + r, half * 2, 1, 168U);
+            fill_rect(fb, cx - half, y + r, half, 1, 184U);
+            fill_rect(fb, cx - half, y + r, 1, 1, 159U);
+            if ((r >= 18) && (r < 32)) {
+                fill_rect(fb, cx + 24 - r, y + r, 3, 1, 159U);
             }
-            fill_rect(fb, cx0 - 2, cy0, 8, 12, 152U);
-            fill_rect(fb, cx0 - 3, cy0 + 12, 10, 40, 20U);
-            fill_rect(fb, cx0 - 3, cy0 + 22, 10, 3, 114U);
         }
+        brass_band(fb, x, y + 44, 11);
     }
+    if (w == 1) {
+        draw_lantern(fb, x, y, st->tic, kick);
+    }
+    if (w == 2) {
+        int32_t vib = 0;
+        if (kick > 0) { vib = ((st->tic & 1) * 2) - 1; }
+        fill_rect(fb, x - 12, y + 29, 24, 7, 101U);
+        fill_rect(fb, x - 10, y + 29, 20, 3, 121U);
+        for (int32_t i = 0; i < 2; i++) {
+            int32_t px = x - 3 + (i * 2 - 1) * (9 + vib);
+            fill_rect(fb, px, y, 6, 31, 100U);
+            fill_rect(fb, px + 1, y, 3, 31, 118U);
+            fill_rect(fb, px + 1, y + 1, 1, 23, 127U);
+            fill_rect(fb, px, y, 6, 2, 155U);
+            if (kick > 3) {
+                fill_rect(fb, px + (i * 2 - 1) * 6, y + 8, 5, 2, 254U);
+            }
+        }
+        fill_rect(fb, x - 5, y + 35, 10, 15, 43U);
+        fill_rect(fb, x - 4, y + 36, 3, 14, 56U);
+        brass_band(fb, x, y + 37, 7);
+    }
+    if (w == 3) {
+        fill_rect(fb, x - 6, y + 10, 12, 42, 2U);
+        fill_rect(fb, x - 5, y + 10, 9, 42, 39U);
+        fill_rect(fb, x - 4, y + 10, 3, 42, 54U);
+        if (st->awakened != 0) {
+            fill_rect(fb, x - 24, y + 6, 30, 10, 38U);
+            fill_rect(fb, x - 26, y + 9, 9, 14, 42U);
+            fill_rect(fb, x - 22, y + 7, 25, 4, 55U);
+            fill_rect(fb, x - 24, y + 10, 3, 9, 57U);
+        } else {
+            fill_rect(fb, x - 8, y + 4, 16, 21, 136U);
+            fill_rect(fb, x - 6, y + 5, 5, 20, 152U);
+            fill_rect(fb, x - 4, y + 6, 2, 18, 159U);
+            fill_rect(fb, x - 8, y + 3, 16, 6, 24U);
+            fill_rect(fb, x - 5, y + 4, 10, 4, 2U);
+            if (kick > 6) {
+                for (int32_t i = 0; i < 15; i++) {
+                    int32_t h = 16 - abs_i32(7 - i) * 2;
+                    fill_rect(fb, x - h, y - 5 + i, h * 2, 1, 123U);
+                    fill_rect(fb, x - h / 2, y - 10 + i, h, 1, 159U);
+                }
+            }
+        }
+        brass_band(fb, x, y + 23, 9);
+        brass_band(fb, x, y + 29, 7);
+    }
+
+    /* Grip, folded leather glove and cuff. */
+    for (int32_t i = 0; i < 4; i++) {
+        fill_rect(fb, x - 8 + i, y + 48 + i * 5, 22, 5, 2U);
+        fill_rect(fb, x - 7 + i, y + 48 + i * 5, 18, 4, 42U);
+        fill_rect(fb, x - 6 + i, y + 48 + i * 5, 10, 1, 53U);
+    }
+    fill_rect(fb, x + 7, y + 47, 9, 19, 37U);
+    fill_rect(fb, x + 8, y + 48, 4, 10, 49U);
+    brass_band(fb, x + 6, y + 66, 14);
+    fill_rect(fb, x - 8, y + 71, 31, 12, 9U);
 }
 
 static void draw_automap(uint8_t fb[64000], const AssetBank *ab, const EngineState *st, const TrigTable *trig) {
@@ -352,6 +419,8 @@ static void draw_automap(uint8_t fb[64000], const AssetBank *ab, const EngineSta
             } else if ((w.portal_sec >= 0) && (st->sectors[w.portal_sec].special == 6)) {
                 col = (st->sectors[w.portal_sec].active > 0) ? 126U : 246U;
             }
+            if (sec.special == 5) { col = 218U; }
+            if ((sec.special == 1) && (sec.active == 0)) { col = 95U; }
             int32_t steps = max_i32(abs_i32(x1 - x0), abs_i32(y1 - y0));
             if (steps > 160) { steps = 160; }
             if (steps < 1)   { steps = 1; }
@@ -361,6 +430,20 @@ static void draw_automap(uint8_t fb[64000], const AssetBank *ab, const EngineSta
                 if ((px >= 15) && (px <= 140) && (py >= 15) && (py <= 140)) {
                     fb[(py * 320) + px] = col;
                 }
+            }
+        }
+    }
+    /* Key bow and shaft, shown only while the key is still in the world. */
+    for (int32_t ei = 0; ei < st->entity_count; ei++) {
+        Entity e = st->entities[ei];
+        if ((e.kind == 7) && (e.state != 4)) {
+            int32_t kx = 78 + ((e.x - st->player.x) / 24576);
+            int32_t ky = 78 + ((e.y - st->player.y) / 24576);
+            if ((kx >= 18) && (kx <= 137) && (ky >= 18) && (ky <= 133)) {
+                fill_rect(fb, kx - 2, ky - 2, 5, 4, 126U);
+                fill_rect(fb, kx - 1, ky - 1, 3, 2, 4U);
+                fill_rect(fb, kx, ky + 2, 1, 4, 126U);
+                fill_rect(fb, kx, ky + 5, 3, 1, 126U);
             }
         }
     }
@@ -390,6 +473,44 @@ static const char *banner_string(int32_t bid) {
     return "";
 }
 
+static void draw_pause(uint8_t fb[64000], const AssetBank *ab, const EngineState *st) {
+    draw_brass_frame(fb, 16, 18, 288, 164, 5U, 116U, 102U);
+    draw_text_2x(fb, ab, 112, 29, "PAUSED", 125U, 36);
+    fill_rect(fb, 30, 50, 260, 1, 106U);
+    if (st->level_num == 1) {
+        if (st->player.has_key == 0) {
+            draw_text_8x8(fb, ab, 32, 58, "FIND THE KEY IN THE EAST LIBRARY", 188U, 1);
+        } else {
+            draw_text_8x8(fb, ab, 44, 58, "OPEN THE NORTH GATE WITH [E]", 188U, 1);
+        }
+    }
+    if (st->level_num == 2) {
+        draw_text_8x8(fb, ab, 44, 58, "RIDE THE LIFT AT THE FAR END", 188U, 1);
+    }
+    if (st->level_num == 3) {
+        draw_text_8x8(fb, ab, 48, 58, "DISPEL THE PANOPTICON WARDEN", 188U, 1);
+    }
+    if (st->level_num == 4) {
+        draw_text_8x8(fb, ab, 40, 58, "WALK THROUGH THE GARDEN ARCHWAY", 188U, 1);
+    }
+    fill_rect(fb, 30, 72, 260, 1, 106U);
+    draw_text_8x8(fb, ab, 40, 81, "WASD   MOVE       SHIFT  RUN", 154U, 1);
+    draw_text_8x8(fb, ab, 40, 94, "Q / R  TURN       M      MOUSE", 154U, 1);
+    draw_text_8x8(fb, ab, 40, 107, "SPACE  FIRE       1-4    EQUIP", 154U, 1);
+    draw_text_8x8(fb, ab, 40, 120, "E      USE        TAB    MAP", 154U, 1);
+    draw_text_8x8(fb, ab, 40, 133, "F      LUCID FLASH  COSTS 10", 154U, 1);
+    fill_rect(fb, 30, 148, 260, 1, 106U);
+    draw_text_8x8(fb, ab, 60, 158, "[P] RESUME     [ESC] QUIT", 125U, 1);
+}
+
+static void draw_meter(uint8_t fb[64000], int32_t x, int32_t value, uint8_t color) {
+    fill_rect(fb, x, 190, 59, 2, 14U);
+    fill_rect(fb, x, 190, (value * 59) / 100, 2, color);
+    for (int32_t i = 0; i < 9; i++) {
+        fill_rect(fb, x + 5 + i * 6, 190, 1, 2, 3U);
+    }
+}
+
 static void draw_hud(uint8_t fb[64000], const AssetBank *ab, const EngineState *st) {
     fill_rect(fb, 0, 160, 320, 2, 114U);
     fill_rect(fb, 0, 162, 320, 36, 37U);
@@ -401,10 +522,10 @@ static void draw_hud(uint8_t fb[64000], const AssetBank *ab, const EngineState *
     fill_rect(fb, 214, 166, 100, 28,  6U);
 
     char nbuf[4], lbuf[16];
-    draw_text_8x8(fb, ab, 14, 169, "VITALS", 110U, 2);
+    draw_text_8x8(fb, ab, 19, 169, "VITALS", 120U, 2);
     fmt_int3(st->player.hp, nbuf);
     snprintf(lbuf, sizeof(lbuf), "%s%%", nbuf);
-    draw_text_8x8(fb, ab, 24, 181, lbuf, 86U, 2);
+    draw_text_8x8(fb, ab, 27, 180, lbuf, 95U, 2);
 
     draw_text_8x8(fb, ab, 95, 169, "LUCIDITY", 180U, 2);
     uint8_t luc_col = 184U;
@@ -412,10 +533,26 @@ static void draw_hud(uint8_t fb[64000], const AssetBank *ab, const EngineState *
     if (st->awakened != 0)      { luc_col = 122U; }
     fmt_int3(st->player.lucidity, nbuf);
     snprintf(lbuf, sizeof(lbuf), "%s%%", nbuf);
-    draw_text_8x8(fb, ab, 106, 181, lbuf, luc_col, 2);
+    draw_text_8x8(fb, ab, 110, 180, lbuf, luc_col, 2);
 
+    draw_meter(fb, 14, st->player.hp, 93U);
+    draw_meter(fb, 97, st->player.lucidity, luc_col);
+
+    /* Brass portrait bezel, collar and hair. */
+    fill_rect(fb, 176, 166, 30, 28, 105U);
+    fill_rect(fb, 177, 167, 28, 26, 5U);
+    fill_rect(fb, 179, 188, 24, 5, 18U);
+    fill_rect(fb, 185, 187, 12, 5, 150U);
+    fill_rect(fb, 189, 189, 4, 4, 80U);
+    fill_rect(fb, 181, 173, 20, 10, 139U);
     fill_rect(fb, 183, 170, 16, 18, 144U);
     fill_rect(fb, 182, 168, 18,  4,  36U);
+    fill_rect(fb, 183, 169, 9, 3, 49U);
+    fill_rect(fb, 182, 171, 3, 6, 40U);
+    fill_rect(fb, 197, 171, 3, 6, 39U);
+    fill_rect(fb, 185, 174, 5, 1, 35U);
+    fill_rect(fb, 192, 174, 5, 1, 35U);
+    fill_rect(fb, 190, 178, 2, 4, 138U);
     int32_t gx = clamp_i32(st->player.turn_glance, -1, 1);
     bool blinking = ((st->tic % 95) < 4);
     if (blinking) {
@@ -435,14 +572,13 @@ static void draw_hud(uint8_t fb[64000], const AssetBank *ab, const EngineState *
     }
 
     const char *wlbl = "SHARD";
-    if (st->player.weapon == 1) { wlbl = "LANTRN"; }
-    if (st->player.weapon == 2) { wlbl = "CHIME"; }
+    if (st->player.weapon == 1) { wlbl = "LANTERN"; }
+    if (st->player.weapon == 2) { wlbl = "FORK"; }
     if (st->player.weapon == 3) { wlbl = (st->awakened != 0) ? "W.CANE" : "S.CANE"; }
     draw_text_8x8(fb, ab, 218, 169, wlbl, 118U, 2);
 
-    fmt_int3(st->level_num, nbuf);
-    snprintf(lbuf, sizeof(lbuf), "W%s", nbuf);
-    draw_text_8x8(fb, ab, 274, 169, lbuf, 148U, 2);
+    snprintf(lbuf, sizeof(lbuf), "W%d", (int)st->level_num);
+    draw_text_8x8(fb, ab, 290, 169, lbuf, 148U, 2);
 
     fmt_int3(st->player.oil, nbuf);
     snprintf(lbuf, sizeof(lbuf), "OIL:%s", nbuf);
@@ -454,6 +590,17 @@ static void draw_hud(uint8_t fb[64000], const AssetBank *ab, const EngineState *
         draw_text_8x8(fb, ab, 286, 181, "JNL", 154U, 2);
     }
 
+    if ((st->level_num == 3) && (st->automap_on == 0)) {
+        for (int32_t i = 0; i < st->entity_count; i++) {
+            if ((st->entities[i].kind == 4) && (st->entities[i].hp > 0)) {
+                fill_rect(fb, 8, 19, 118, 14, 3U);
+                draw_text_8x8(fb, ab, 43, 20, "WARDEN", 154U, 1);
+                fill_rect(fb, 12, 29, 110, 2, 16U);
+                fill_rect(fb, 12, 29, st->entities[i].hp, 2, 254U);
+                break;
+            }
+        }
+    }
     if (st->awakened == 0) {
         fill_rect(fb, 159, 80, 3, 1, 120U);
         fill_rect(fb, 160, 79, 1, 3, 120U);
@@ -483,13 +630,13 @@ static void draw_title_overlay(uint8_t fb[64000], const AssetBank *ab, const Eng
 
     draw_brass_frame(fb, 16, 136, 288, 56, 5U, 114U, 98U);
     uint8_t pcol = (((st->mode_tics / 12) & 1) != 0) ? 158U : 126U;
-    draw_text_8x8(fb, ab, 36, 145, "[ENTER / CLICK] ADMIT PATIENT", pcol, 2);
+    draw_text_8x8(fb, ab, 44, 145, "[ENTER / CLICK] ADMIT PATIENT", pcol, 2);
 
     char nbuf[4], wline[40];
     fmt_int3(st->level_num, nbuf);
     snprintf(wline, sizeof(wline), "STARTING WARD: ACT %s  [1-4]", nbuf);
-    draw_text_8x8(fb, ab, 32, 159, wline, 182U, 2);
-    draw_text_8x8(fb, ab, 32, 173, "[M] X11 MOUSE-LOOK   [ESC] QUIT", 146U, 2);
+    draw_text_8x8(fb, ab, 44, 159, wline, 182U, 2);
+    draw_text_8x8(fb, ab, 44, 173, "[M] MOUSE   [P] PAUSE IN GAME", 146U, 2);
 }
 
 static void draw_intermission_screen(uint8_t fb[64000], const AssetBank *ab, const EngineState *st) {
@@ -560,6 +707,7 @@ static void draw_epilogue_overlay(uint8_t fb[64000], const AssetBank *ab, const 
 
     fill_rect(fb, 28, 150, 264, 18, 202U);
     draw_text_8x8(fb, ab, 32, 155, "THE GARDEN GATE WAS NEVER LOCKED", 159U, 2);
+    draw_text_8x8(fb, ab, 68, 186, "[ENTER] RETURN TO TITLE", 126U, 1);
 }
 
 void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st, const TrigTable *trig) {
@@ -573,7 +721,9 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
     int32_t cmap_id = active_colormap_id(st);
     int32_t mlight = st->player.muzzle_light;
 
+    int32_t clip_count = 0;
     for (int32_t x = 0; x < 320; x++) {
+        rb->clip_head[x] = -1;
         rb->ytop[x] = 0;
         rb->ybot[x] = 159;
         rb->zbuf[x] = 2147483647;
@@ -597,6 +747,9 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
         int32_t floor_dz = sec.floor_h - eye_z;
         int32_t ftex = resolve_texture_id(sec.floor_tex, delus);
         int32_t ctex = resolve_texture_id(sec.ceil_tex, delus);
+
+        prepare_plane(rb->floor_rows, floor_dz, sec.light, mlight, cmap_id);
+        if (ctex != 99) { prepare_plane(rb->ceil_rows, ceil_dz, sec.light, mlight, cmap_id); }
 
         for (int32_t wi = 0; wi < sec.wall_count; wi++) {
             Wall w = st->walls[sec.first_wall + wi];
@@ -674,13 +827,13 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
                                 if (ctex == 99) {
                                     draw_sky_column(rb->fb_idx, st, col, yt, ceil_end);
                                 } else {
-                                    draw_flat_column(rb->fb_idx, ab, cmap_id, col, yt, ceil_end, ceil_dz, cam_x, cam_y, cos_a, sin_a, ctex, sec.light, mlight);
+                                    draw_flat_column(rb->fb_idx, ab, rb->ceil_rows, col, yt, ceil_end, cam_x, cam_y, cos_a, sin_a, ctex);
                                 }
                                 yt = ceil_end + 1;
                             }
                             int32_t floor_beg = max_i32(yt, cy_floor + 1);
                             if (floor_beg <= yb) {
-                                draw_flat_column(rb->fb_idx, ab, cmap_id, col, floor_beg, yb, floor_dz, cam_x, cam_y, cos_a, sin_a, ftex, sec.light, mlight);
+                                draw_flat_column(rb->fb_idx, ab, rb->floor_rows, col, floor_beg, yb, cam_x, cam_y, cos_a, sin_a, ftex);
                                 yb = floor_beg - 1;
                             }
 
@@ -702,6 +855,8 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
                                 int32_t ncy_ceil  = 80 - clamp_i64_to_i32(((int64_t)(nsec.ceil_h - eye_z) * 160LL) / (int64_t)z_col);
                                 int32_t ncy_floor = 80 - clamp_i64_to_i32(((int64_t)(nsec.floor_h - eye_z) * 160LL) / (int64_t)z_col);
 
+                                /* A shut door must cover even the last rounded screen row. */
+                                if (nsec.ceil_h <= nsec.floor_h) { ncy_ceil = ncy_floor + 1; }
                                 if (nsec.ceil_h < sec.ceil_h) {
                                     int32_t uy0 = max_i32(yt, cy_ceil);
                                     int32_t uy1 = min_i32(yb, ncy_ceil - 1);
@@ -711,7 +866,11 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
                                         } else {
                                             int32_t uv_tex = (int32_t)asr64((int64_t)(sec.ceil_h - nsec.ceil_h) * 32LL, 16);
                                             if (uv_tex < 4) { uv_tex = 4; }
-                                            draw_tex_column(rb->fb_idx, ab, cmap_id, col, uy0, uy1, cy_ceil, ncy_ceil, wtex_up, tu, uv_tex, sh_wall, false);
+                                            int32_t face = wtex_up;
+                                            if ((nsec.special == 1) || (nsec.special == 6)) {
+                                                face = resolve_texture_id(st->walls[nsec.first_wall].tex_main, delus);
+                                            }
+                                            draw_tex_column(rb->fb_idx, ab, cmap_id, col, uy0, uy1, cy_ceil, ncy_ceil, face, tu, uv_tex, sh_wall, false);
                                         }
                                     }
                                     yt = max_i32(yt, ncy_ceil);
@@ -727,6 +886,11 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
                                     yb = min_i32(yb, ncy_floor);
                                 }
 
+                                /* Keep the cumulative aperture at each depth for later billboards. */
+                                if ((yt <= yb) && (clip_count < SCR_W * 19)) {
+                                    rb->clips[clip_count] = (PortalClip){ z_col, yt, yb, rb->clip_head[col] };
+                                    rb->clip_head[col] = clip_count++;
+                                }
                                 rb->ytop[col] = yt;
                                 rb->ybot[col] = yb;
 
@@ -765,22 +929,36 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
     Sector psec = st->sectors[st->player.sector];
     int32_t pctex = resolve_texture_id(psec.ceil_tex, delus);
     int32_t pftex = resolve_texture_id(psec.floor_tex, delus);
+    bool fallback_ready = false;
     for (int32_t gx = 0; gx < 320; gx++) {
         int32_t gyt = rb->ytop[gx];
         int32_t gyb = rb->ybot[gx];
         if (gyt <= gyb) {
+            if (!fallback_ready) {
+                prepare_plane(rb->floor_rows, psec.floor_h - eye_z, psec.light, mlight, cmap_id);
+                prepare_plane(rb->ceil_rows, psec.ceil_h - eye_z, psec.light, mlight, cmap_id);
+                fallback_ready = true;
+            }
             int32_t mid_h = min_i32(gyb, 79);
             if (gyt <= mid_h) {
                 if (pctex == 99) {
                     draw_sky_column(rb->fb_idx, st, gx, gyt, mid_h);
                 } else {
-                    draw_flat_column(rb->fb_idx, ab, cmap_id, gx, gyt, mid_h, psec.ceil_h - eye_z, cam_x, cam_y, cos_a, sin_a, pctex, psec.light, mlight);
+                    draw_flat_column(rb->fb_idx, ab, rb->ceil_rows, gx, gyt, mid_h, cam_x, cam_y, cos_a, sin_a, pctex);
                 }
             }
             int32_t fl_beg = max_i32(gyt, 80);
             if (fl_beg <= gyb) {
-                draw_flat_column(rb->fb_idx, ab, cmap_id, gx, fl_beg, gyb, psec.floor_h - eye_z, cam_x, cam_y, cos_a, sin_a, pftex, psec.light, mlight);
+                draw_flat_column(rb->fb_idx, ab, rb->floor_rows, gx, fl_beg, gyb, cam_x, cam_y, cos_a, sin_a, pftex);
             }
+        }
+    }
+
+    /* Grates front inaccessible scenery bays. Actors walk on the near side. */
+    for (int32_t mi = rb->mids_count - 1; mi >= 0; mi--) {
+        MidGrateCol mg = rb->mids[mi];
+        if (mg.z <= rb->zbuf[mg.x]) {
+            draw_tex_column(rb->fb_idx, ab, cmap_id, mg.x, mg.y_top, mg.y_bot, mg.ceil_y, mg.floor_y, mg.tex_id, mg.tex_u, 64, mg.shade, true);
         }
     }
 
@@ -839,7 +1017,7 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
             int32_t sx_l = max_i32(0, scx - half_w);
             int32_t sx_r = min_i32(319, scx + half_w - 1);
             int32_t sy_t = max_i32(0, y_top);
-            int32_t sy_b = min_i32(159, y_bot);
+            int32_t sy_b = min_i32(159, y_bot - 1);
             int32_t slight = st->sectors[ent.sector].light;
             int32_t sshade = shade_for_depth(slight, ez2, -2, mlight);
             if ((ent.state == 3) && (!lucid)) { sshade = 0; }
@@ -849,7 +1027,19 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
             for (int32_t px = sx_l; px <= sx_r; px++) {
                 if (ez2 < rb->zbuf[px]) {
                     int32_t su = (((px - (scx - half_w)) * 32) / (half_w * 2)) & 31;
-                    for (int32_t py = sy_t; py <= sy_b; py++) {
+                    int32_t top = sy_t;
+                    int32_t bottom = sy_b;
+                    int32_t clip = rb->clip_head[px];
+                    while (clip >= 0) {
+                        PortalClip aperture = rb->clips[clip];
+                        if (aperture.z < ez2) {
+                            top = max_i32(top, aperture.top);
+                            bottom = min_i32(bottom, aperture.bottom);
+                            break;
+                        }
+                        clip = aperture.prev;
+                    }
+                    for (int32_t py = top; py <= bottom; py++) {
                         int32_t sv = (((py - y_top) * 32) / pix_h) & 31;
                         uint8_t spx = ab->sprites[sp_base + (sv * 32) + su];
                         if (spx != 0U) {
@@ -858,13 +1048,6 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
                     }
                 }
             }
-        }
-    }
-
-    for (int32_t mi = rb->mids_count - 1; mi >= 0; mi--) {
-        MidGrateCol mg = rb->mids[mi];
-        if (mg.z <= rb->zbuf[mg.x]) {
-            draw_tex_column(rb->fb_idx, ab, cmap_id, mg.x, mg.y_top, mg.y_bot, mg.ceil_y, mg.floor_y, mg.tex_id, mg.tex_u, 64, mg.shade, true);
         }
     }
 
@@ -891,6 +1074,7 @@ void render_frame(RenderBuffers *rb, const AssetBank *ab, const EngineState *st,
     }
 
     draw_hud(rb->fb_idx, ab, st);
+    if (st->screen_mode == MODE_PAUSED) { draw_pause(rb->fb_idx, ab, st); }
 }
 
 uint64_t hash_framebuffer(const RenderBuffers *rb) {

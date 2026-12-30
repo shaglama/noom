@@ -33,6 +33,8 @@
 #define MODE_PLAYING      1
 #define MODE_INTERMISSION 2
 #define MODE_EPILOGUE     3
+#define MODE_PAUSED       4
+#define BTN_PAUSE         64U
 
 #define TEX_SKY_PARALLAX  99
 
@@ -198,10 +200,26 @@ typedef struct {
 } MidGrateCol;
 
 typedef struct {
+    int32_t z;
+    int32_t top;
+    int32_t bottom;
+    int32_t prev;
+} PortalClip;
+
+typedef struct {
+    int32_t dist;
+    int32_t cmap;
+} PlaneRow;
+
+typedef struct {
     uint8_t     fb_idx[64000];
     int32_t     ytop[320];
     int32_t     ybot[320];
     int32_t     zbuf[320];
+    int32_t     clip_head[320];
+    PortalClip  clips[SCR_W * 19];
+    PlaneRow    floor_rows[81];
+    PlaneRow    ceil_rows[81];
     int32_t     pqueue_count;
     PortalSlice pqueue[MAX_PORTAL_QUEUE];
     int32_t     mids_count;
@@ -234,6 +252,7 @@ typedef struct {
     bool     has_last_mouse;
     int32_t  last_mouse_x;
     bool     ignore_warp_event;
+    bool     prev_pause;
     bool     prev_tab;
     bool     prev_lucid;
     bool     prev_use;
@@ -244,8 +263,8 @@ typedef struct {
 } X11Client;
 
 typedef struct {
-    int  pipe_fd;
-    bool active;
+    const char *fifo_path;
+    int pipe_fd;
 } AudioPipe;
 
 /* fixed_math.c */

@@ -335,6 +335,19 @@ static void build_sprites(uint8_t sp[16384]) {
                     else if (head)  { px = 152U; }
                     else if (blade) { px = 184U; }
                     else if (coat)  { px = ((cx <= 1) && (y < 22)) ? 78U : (uint8_t)(10 + (cx & 3)); }
+                    /* Cracked porcelain mask, high collar, brass buttons and a gloved sword hand. */
+                    int32_t row = y - by_off;
+                    if (head && (cx == 4) && ((row == 3) || (row >= 9))) { px = 0U; }
+                    if (head && (cx == 3) && (row >= 4)) { px = 143U; }
+                    if ((row == 6) && (cx >= 1) && (cx <= 3)) { px = 4U; }
+                    if (eyes) { px = 222U; }
+                    if ((row == 9) && (cx <= 1)) { px = 39U; }
+                    if ((y >= 12) && (y <= 17) && (cx == 17 - y)) { px = 148U; }
+                    if ((y >= 18) && (y <= 26) && (cx == 0) && (y % 3 == 0)) { px = 123U; }
+                    if ((y >= 13) && (y <= 21) && (cx >= 5) && (cx <= 7)) { px = 19U; }
+                    if ((y >= 15) && (y <= 17) && (x >= 22) && (x <= 24)) { px = 46U; }
+                    if ((y == 14) && (x >= 21) && (x <= 26)) { px = 118U; }
+                    if (blade && (x == 23) && (y < 14)) { px = 158U; }
                 } else if ((sid == 1) || (sid == 13)) {
                     bool helm = (y >= 2) && (y <= 8) && (cx <= 4);
                     bool torso = (y >= 9) && (y <= 23) && (cx <= 7);
@@ -345,6 +358,12 @@ static void build_sprites(uint8_t sp[16384]) {
                     else if (helm || torso || legs) {
                         px = ((x == 16) || (y == 9) || (y == 23)) ? 98U : (uint8_t)(108 + ((x + y) & 7));
                     }
+                    /* Recessed dial, swinging bob and bright escapement. */
+                    if (helm && (y == 5)) { px = 4U; }
+                    if ((y == 5) && (cx == 2)) { px = 254U; }
+                    if (torso && (cx < 5) && (y > 10) && (y < 22) && !core) { px = 37U; }
+                    if (core && (x == pend_x) && (y == 15)) { px = 159U; }
+                    if (torso && (cx == 6)) { px = 122U; }
                 } else if ((sid == 2) || (sid == 14)) {
                     int32_t phase_s = (sid == 14) ? 7 : 5;
                     int32_t tatter = ((x * phase_s) + sid) & 3;
@@ -352,6 +371,11 @@ static void build_sprites(uint8_t sp[16384]) {
                     bool eyes2 = (y == 9) && ((x == 14) || (x == 18));
                     if (eyes2)       { px = 126U; }
                     else if (shroud) { px = (uint8_t)(236 + ((28 - y) / 2)); }
+                    /* Open hood and torn folds. */
+                    if ((y >= 7) && (y <= 12) && (cx <= 3) && (cx + y < 14)) { px = 3U; }
+                    if (eyes2) { px = 127U; }
+                    if (shroud && (y >= 14) && ((cx + tatter) % 4 == 1)) { px = 233U; }
+                    if ((y >= 12) && (y <= 17) && (cx == y - 8)) { px = 251U; }
                 } else if (sid == 3) {
                     bool crown = (y >= 1) && (y <= 5) && (cx <= 6) && (((x & 1) == 0) || (y >= 4));
                     bool body3 = (y >= 6) && (y <= 30) && (cx <= (6 + ((y - 6) / 5)));
@@ -360,6 +384,15 @@ static void build_sprites(uint8_t sp[16384]) {
                     if (lanterns || visor) { px = 252U; }
                     else if (crown)        { px = 114U; }
                     else if (body3)        { px = (uint8_t)(72 + (cx * 2)); }
+                    /* A gilded chain and the Warden's single unblinking eye. */
+                    if (body3 && (y < 11) && (cx <= 5)) { px = 3U; }
+                    if (visor) { px = 127U; }
+                    if ((y >= 7) && (y <= 9) && (cx == 0)) { px = 254U; }
+                    if ((y >= 11) && (y <= 17) && (cx == 17 - y)) { px = 123U; }
+                    if ((y >= 17) && (y <= 28) && (cx == 0)) { px = 111U; }
+                    if ((y == 18) && (cx <= 1)) { px = 159U; }
+                    if (lanterns && (cx == 9) && (y != 16)) { px = 127U; }
+                    if (body3 && (y == 29)) { px = 116U; }
                 } else if (sid == 4) {
                     int32_t brim = (y == 7) ? 4 : 2;
                     bool hat = (y >= 4) && (y <= 7) && (cx <= brim);

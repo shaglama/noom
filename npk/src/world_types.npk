@@ -8,9 +8,10 @@ mod:world_types;
 pub func:MODE_TITLE = int32() never fails         { pass 0i32; };
 pub func:MODE_PLAYING = int32() never fails       { pass 1i32; };
 pub func:MODE_INTERMISSION = int32() never fails  { pass 2i32; };
+pub func:MODE_PAUSED = int32() never fails        { pass 4i32; };
 pub func:MODE_EPILOGUE = int32() never fails      { pass 3i32; };
 
-// Texture IDs (16 x 64x64 procedural surfaces; ceil_tex == 15 on outdoor/glass bays triggers angular parallax skybox!)
+// Texture IDs (16 x 64x64 procedural surfaces; ceil_tex == 99 on outdoor/glass bays triggers angular parallax skybox!)
 pub func:TEX_WAINSCOT = int32() never fails       { pass 0i32; };
 pub func:TEX_DAMASK = int32() never fails         { pass 1i32; };
 pub func:TEX_STONE_ASHLAR = int32() never fails   { pass 2i32; };
@@ -98,6 +99,7 @@ pub func:BTN_USE = uint32() never fails           { pass 2u32; };
 pub func:BTN_LUCID = uint32() never fails         { pass 4u32; };
 pub func:BTN_AUTOMAP = uint32() never fails       { pass 8u32; };
 pub func:BTN_SPRINT = uint32() never fails        { pass 16u32; };
+pub func:BTN_PAUSE = uint32() never fails         { pass 64u32; };
 pub func:BTN_START = uint32() never fails         { pass 32u32; };
 
 pub struct:InputCmd = {
@@ -203,7 +205,7 @@ pub struct:AssetBank = {
 };
 
 pub struct:EngineState = {
-    int32:screen_mode;        // MODE_TITLE, MODE_PLAYING, MODE_INTERMISSION, MODE_EPILOGUE
+    int32:screen_mode;        // MODE_TITLE, MODE_PLAYING, MODE_INTERMISSION, MODE_EPILOGUE, MODE_PAUSED
     int32:intermission_next;  // target level_num after intermission ledger
     int32:mode_tics;          // tics spent in current title/intermission/epilogue screen
     int32:level_num;          // 1..4 (Act I..Act IV)

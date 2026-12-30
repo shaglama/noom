@@ -41,7 +41,8 @@ func:is_keyframe_tic = bool(int32:t) never fails {
 
 func:pad4 = string(int32:t) never fails {
     fixed string[10]:D = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
-    int32:v = raw clamp_i32(t, 0i32, 9999i32);
+    if (t >= 10000i32) { pass int_to_string(t => int64); }
+    int32:v = t;
     string:d3 = string_concat(D[(v / 1000i32) => int64], "");
     string:d2 = string_concat(D[((v / 100i32) % 10i32) => int64], "");
     string:d1 = string_concat(D[((v / 10i32) % 10i32) => int64], "");
@@ -189,8 +190,15 @@ func:main = int32(cstring[]:argv) {
             max_tics = 0i32;
         }
     }
-    if (explicit_level && (!demo_mode)) {
-        skip_title = true;
+    if ((max_tics == 0i32) && (headless || demo_mode)) {
+        drop err_ln("error: --tics must be positive in headless or demo mode");
+        exit 2i32;
+    }
+    if (demo_mode) {
+        start_level = 1i32;
+        skip_title = false;
+    } else {
+        if (explicit_level) { skip_title = true; }
     }
 
     TrigTable:trig = raw init_trig_table();
@@ -263,7 +271,9 @@ func:main = int32(cstring[]:argv) {
 
         InputCmd:cmd = InputCmd{ fwd: 0i32, strafe: 0i32, turn: 0i32, buttons: 0u32, weapon_req: -1i32 };
         if (!headless) {
-            InputCmd:live_cmd = raw x11_poll_cmd(@x11, state.player.weapon);
+            int32:selection = state.player.weapon;
+            if (state.screen_mode == (raw MODE_TITLE())) { selection = state.level_num - 1i32; }
+            InputCmd:live_cmd = raw x11_poll_cmd(@x11, selection);
             if (x11.should_quit) { break; }
             cmd = live_cmd;
         }
